@@ -7,10 +7,10 @@
   <maintainer email="harsh.v.sharma@outlook.com">Harsh Vardhan</maintainer>
   <license>MIT</license>
 
+  <author>Harsh Vardhan</author>
   <author>Rishi Atreya</author>
   <author>Kamalesh Kumar B</author>
   <author>Jaspinder Kaur</author>
-  <author>Harsh Vardhan</author>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
   <!-- Nav2 1.5 (Lyrical) packages need it at build time but do not pull it in -->
