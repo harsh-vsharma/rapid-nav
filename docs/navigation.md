@@ -131,15 +131,23 @@ The values are in `src/rapid_nav_navigation/config/planning.yaml` (planning only
 
 ## Controllers
 
-The controller server runs one controller, under the id `FollowPath`. `navigation.yaml` holds three blocks,
-`FollowPath_dwa`, `FollowPath_dwb` and `FollowPath_rpp`; the launch copies the one chosen by `controller:=` into
-`FollowPath`.
+The controller server runs one controller, under the id `FollowPath`. `navigation.yaml` holds four blocks,
+`FollowPath_dwa`, `FollowPath_dwb`, `FollowPath_rpp` and `FollowPath_mppi`; the launch copies the one chosen by
+`controller:=` into `FollowPath`.
 
 | `controller` | what it is | where it comes from |
 |---|---|---|
 | `dwa` | the dynamic window approach with our critics (below) | ours: `rapid_nav_controller::DwaController` |
 | `dwb` | the dynamic window approach with Nav2's critics for a differential robot | stock Nav2: `dwb_core::DWBLocalPlanner` |
 | `rpp` | Regulated Pure Pursuit: it tracks the path geometrically, with no search over motions | stock Nav2: `nav2_regulated_pure_pursuit_controller` |
+| `mppi` | Model Predictive Path Integral: samples 2000 control sequences over 2.8 s and averages them by the critics' costs | stock Nav2: `nav2_mppi_controller::MPPIController` |
+
+**MPPI.** The block follows Nav2's default configuration for a differential robot (`motion_model: DiffDrive`,
+`time_steps` 56, `model_dt` 0.05 s, `batch_size` 2000) with the critics ConstraintCritic, CostCritic, GoalCritic,
+GoalAngleCritic, PathAlignCritic, PathFollowCritic, PathAngleCritic and PreferForwardCritic at Nav2's default weights.
+Its limits are DWB's: 0 to 0.5 m/s forward (no reversing), 1.5 rad/s, 0.8 m/s² and 2.5 rad/s². The robot is round, so
+`CostCritic.consider_footprint` is false and the critic checks the centre against the inflated costmap (radius from the
+costmaps' `robot_radius`, 0.25 m). It needs `ros-<distro>-nav2-mppi-controller`.
 
 ### Our DWA
 
@@ -190,8 +198,9 @@ every valid candidate is published on `/trajectories` as markers.
 
 Use `dwa` for the claims about our controller. `dwb` is the reference for the same family of method (the stock Nav2
 critics, with the same limits). `rpp` is a different family: it follows the path geometrically and does not search
-over motions, so it is the comparison that shows what the window search buys, and what it costs. The goal runs below
-measure all three on the same scenarios.
+over motions, so it is the comparison that shows what the window search buys, and what it costs. `mppi` is Nav2's
+current sampling-based controller, the third stock reference. The goal runs below measure the first three on the same
+scenarios.
 
 ## Goal runs: `nav_run`
 
@@ -362,6 +371,11 @@ real-time factor in `environment.txt`, `results.json` and `summary.md`.
 `source: fused`), each track carries a position and a velocity sigma, and the layer paints an occupancy probability
 instead of the fixed band for such tracks; a time-to-collision governor also limits the speed (`governor:=false`
 turns it off). Tracks without sigmas get exactly the S7 band below. See [hybrid.md](hybrid.md).
+
+**The lidar-only source.** With `hazards:=lidar_kf` the fusion node runs without the camera chain (no flow node, no
+`flow_tracker`): the same Kalman filter, χ² gate and lidar noise, so every velocity comes from the filter alone. It feeds
+the same hazard layer and starts no governor, so `fused` minus `lidar_kf` is what the camera adds. `hazards:=lidar_kf_gov`
+is the same source with the time-to-collision governor.
 
 **Prediction and cost.** For each obstacle the layer paints disks at its predicted centres `p + v (age + t)` for
 `t = 0, 0.25, ... 2.0 s` (`horizon_s`, `time_step_s`), where `age` is the age of the message. The radius is the

@@ -1,6 +1,8 @@
 """Moving obstacles of the dynamic scenarios: shapes, SDF, scripted paths and start triggers."""
 
+import copy
 import math
+import random
 import re
 
 import numpy as np
@@ -168,6 +170,41 @@ def validate_scenario(name, scenario):
             goal = start.get('goal', 1)
             if not isinstance(goal, int) or goal < 1 or goal > goal_count:
                 fail(label + '.start.goal', 'must be 1..{}, got {!r}'.format(goal_count, goal))
+
+
+JITTER_SPEED = (0.85, 1.15)   # factor on a mover's speed
+JITTER_TRIGGER_M = 0.3        # +- on a start trigger's robot_within distance
+MIN_TRIGGER_M = 0.1
+
+
+def jitter_scenario(scenario, seed):
+    """
+    Return (scenario copy, applied values) with the movers' speeds and trigger distances jittered.
+
+    Every moving obstacle (walkers and carts) gets its own draw: speed times U(0.85, 1.15),
+    capped at MAX_SPEED_MPS, and a start trigger with robot_within gets that distance
+    +- U(0.3 m), at least 0.1 m. Triggers without a distance are left as they are. A seed of
+    None or below zero returns the scenario unchanged and an empty dict. The applied dict maps
+    each changed obstacle's name to its new 'speed' and, when present, 'robot_within'.
+    """
+    out = copy.deepcopy(scenario)
+    if seed is None or int(seed) < 0:
+        return out, {}
+    rng = random.Random(int(seed))
+    applied = {}
+    for obstacle in out.get('obstacles') or []:
+        values = {}
+        factor = rng.uniform(*JITTER_SPEED)
+        obstacle['speed'] = round(min(MAX_SPEED_MPS, float(obstacle['speed']) * factor), 4)
+        values['speed'] = obstacle['speed']
+        start = obstacle.get('start')
+        if start and 'robot_within' in start:
+            shift = rng.uniform(-JITTER_TRIGGER_M, JITTER_TRIGGER_M)
+            start['robot_within'] = round(
+                max(MIN_TRIGGER_M, float(start['robot_within']) + shift), 4)
+            values['robot_within'] = start['robot_within']
+        applied[obstacle['name']] = values
+    return out, applied
 
 
 def wrap_angle(angle):

@@ -56,6 +56,7 @@ from rapid_nav_tools.checks import (
     yaw_from_quaternion,
 )
 from rapid_nav_tools.scenarios import (
+    jitter_scenario,
     obstacle_topics,
     SHAPES,
     track_spec,
@@ -63,6 +64,7 @@ from rapid_nav_tools.scenarios import (
     validity_rows,
 )
 from rapid_nav_tools.sim_check import environment_lines
+from rapid_nav_tools.track_metrics import social_metrics
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
@@ -77,8 +79,8 @@ READY_WAIT_S = 120.0
 CLOSE_ENCOUNTER_M = 0.30
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                      reliability=ReliabilityPolicy.RELIABLE)
-CONTROLLERS = ('dwa', 'dwb', 'rpp')
-HAZARDS = ('off', 'oracle', 'oracle_static', 'flow', 'fused')
+CONTROLLERS = ('dwa', 'dwb', 'rpp', 'mppi')
+HAZARDS = ('off', 'oracle', 'oracle_static', 'flow', 'fused', 'lidar_kf', 'lidar_kf_gov')
 ROBOT_RADIUS_M = 0.25
 GOAL_XY_TOLERANCE_M = 0.25
 GOAL_YAW_TOLERANCE_RAD = 0.35
@@ -215,6 +217,19 @@ def closest_approach(truth_xy, truth_times, tracks):
     return best
 
 
+def people_of(tracks):
+    """Return the tracks of the people (shape person) among the obstacle tracks."""
+    return [t for t in tracks if t.get('shape') == 'person']
+
+
+def run_social(samples_per_goal, tracks):
+    """Return the social metrics of the whole run (all goals' ground-truth samples)."""
+    truth = [(s['t'], s['truth']) for samples in samples_per_goal for s in samples
+             if s['truth'] is not None]
+    return social_metrics([t for t, _ in truth], [p[:2] for _, p in truth],
+                          [p[2] for _, p in truth], people_of(tracks), ROBOT_RADIUS_M)
+
+
 def score_goal(index, goal, samples, plan_history, timing, outcome, occupied, boxes,
                tracks=()):
     """Return the score of one goal from its ground-truth samples and Nav2's outcome."""
@@ -244,6 +259,8 @@ def score_goal(index, goal, samples, plan_history, timing, outcome, occupied, bo
     filtered = [s['filtered'] for s in samples if s['filtered'] is not None]
     amcl = [s['amcl'] for s in samples if s['amcl'] is not None]
     min_clearance = float(np.min(clearances)) if clearances.size else None
+    social = social_metrics(truth_times, truth_xy, [t[2] for t in truth], people_of(tracks),
+                            ROBOT_RADIUS_M)
     return {
         'goal': index,
         'target': goal,
@@ -272,6 +289,10 @@ def score_goal(index, goal, samples, plan_history, timing, outcome, occupied, bo
         'closest_approach': approach,
         'close_encounters': collision_episodes(dynamic, CLOSE_ENCOUNTER_M),
         'collision_episodes': collision_episodes(clearances, 0.0),
+        'min_person_distance_m': finite_or_none(social['min_person_distance_m']),
+        'intimate_time_s': social['intimate_time_s'],
+        'personal_time_s': social['personal_time_s'],
+        'path_irregularity_rad_per_m': finite_or_none(social['path_irregularity_rad_per_m']),
         'recoveries': int(outcome['recoveries']),
         'odom_drift_m': drift(start_truth, end_truth,
                               odom[0] if odom else None, odom[-1] if odom else None),
@@ -724,6 +745,12 @@ def parse_arguments(argv):
     parser.add_argument('--profile', default='native', choices=('native', 'docker'))
     parser.add_argument('--goal-timeout', type=float, default=120.0,
                         help='simulated seconds allowed per goal')
+    parser.add_argument('--scenario-seed', type=int, default=-1,
+                        help='seed of the movers jitter, the same as scenario_seed of the '
+                             'launch (below zero: the scenario as written)')
+    parser.add_argument('--label', default='',
+                        help='name of the hazard profile, recorded in the bundle and used for '
+                             'its default name instead of the hazards word')
     return parser.parse_args(argv)
 
 
@@ -731,14 +758,16 @@ def main(argv=None):
     """Run the scenario, write the bundle and print the summary; return the exit status."""
     argv_list = list(sys.argv if argv is None else argv)
     args = parse_arguments(argv_list[1:])
-    tag = '' if args.hazards == 'off' else '_' + args.hazards
+    word = args.label or args.hazards
+    tag = '' if word == 'off' else '_' + word
     out_dir = args.out or 'nav_run_{}_{}{}_{}'.format(
         args.scenario, args.controller, tag, stamp_now())
     os.makedirs(out_dir, exist_ok=True)
     write_environment(out_dir, argv_list, args.scenario, args.controller, args.profile,
                       args.goal_timeout, args.hazards)
 
-    scenario = load_scenario(args.scenario)
+    # The obstacle driver jitters with the same seed, so the validity checks use its values.
+    scenario, jitter = jitter_scenario(load_scenario(args.scenario), args.scenario_seed)
     validate_scenario(args.scenario, scenario)
     obstacles = scenario.get('obstacles') or []
     occupied, _, grid = load_map()
@@ -810,11 +839,16 @@ def main(argv=None):
         'scenario': args.scenario,
         'controller': args.controller,
         'hazards': args.hazards,
+        'label': args.label or args.hazards,
+        'scenario_seed': args.scenario_seed if args.scenario_seed >= 0 else None,
+        'jitter': jitter,
         'rtf': rtf,
         'profile': args.profile,
         'goal_timeout_s': args.goal_timeout,
         'checks': checks,
         'validity': validity,
+        'social': {key: finite_or_none(value) for key, value in
+                   run_social(samples_per_goal, final_tracks).items()},
         'tracks': {t['name']: downsample(t) for t in final_tracks},
         'boxes': boxes,
         'goals': goals,

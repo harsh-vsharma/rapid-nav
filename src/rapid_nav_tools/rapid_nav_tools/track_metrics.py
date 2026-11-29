@@ -149,3 +149,75 @@ def score(messages, truth, robot, camera, duration_s):
         'messages': len(messages),
         'duration_s': duration_s,
     }
+
+
+# ---------------------------------------------------------------------------------------------
+# Social navigation metrics of a goal run (robot ground truth against the people's true tracks)
+# ---------------------------------------------------------------------------------------------
+
+INTIMATE_ZONE_M = 0.45  # body-to-body clearance
+PERSONAL_ZONE_M = 1.2   # centre-to-centre distance
+
+
+def _zone_time(times, inside):
+    """Return the time spent inside: an interval counts when the sample at its start is inside."""
+    if len(times) < 2:
+        return 0.0
+    steps = np.diff(np.asarray(times, dtype=np.float64))
+    return float(np.sum(steps[np.asarray(inside[:-1], dtype=bool)]))
+
+
+def path_irregularity(times, xy, yaw):
+    """
+    Return the total heading change of the robot divided by its path length (rad/m).
+
+    The heading is the robot's yaw, so turning on the spot counts; each step's change is wrapped
+    to (-pi, pi]. None when the robot did not move.
+    """
+    points = np.asarray(xy, dtype=np.float64).reshape(-1, 2)
+    if points.shape[0] < 2:
+        return None
+    steps = np.diff(points, axis=0)
+    length = float(np.hypot(steps[:, 0], steps[:, 1]).sum())
+    if length <= 1e-9:
+        return None
+    turns = np.diff(np.asarray(yaw, dtype=np.float64))
+    turns = np.abs(np.arctan2(np.sin(turns), np.cos(turns)))
+    return float(turns.sum()) / length
+
+
+def social_metrics(times, xy, yaw, people, robot_radius):
+    """
+    Return the social navigation metrics of one robot run.
+
+    times, xy, yaw: the robot's ground-truth samples. people: track dicts (name, times, xy,
+    radius) of the people only. Keys: path_length_m, time_s, min_person_distance_m (closest
+    centre-to-centre distance to any person, None without people or samples), intimate_time_s
+    (body-to-body clearance below INTIMATE_ZONE_M), personal_time_s (centre distance below
+    PERSONAL_ZONE_M) and path_irregularity_rad_per_m.
+    """
+    times = np.asarray(times, dtype=np.float64).ravel()
+    points = np.asarray(xy, dtype=np.float64).reshape(-1, 2)
+    steps = np.diff(points, axis=0) if points.shape[0] > 1 else np.zeros((0, 2))
+    out = {
+        'path_length_m': float(np.hypot(steps[:, 0], steps[:, 1]).sum()),
+        'time_s': float(times[-1] - times[0]) if times.size > 1 else 0.0,
+        'min_person_distance_m': None,
+        'intimate_time_s': 0.0,
+        'personal_time_s': 0.0,
+        'path_irregularity_rad_per_m': path_irregularity(times, points, yaw),
+    }
+    if not people or times.size == 0:
+        return out
+    centre = np.full(times.size, np.inf)
+    body = np.full(times.size, np.inf)
+    for person in people:
+        px = np.interp(times, person['times'], np.asarray(person['xy'])[:, 0])
+        py = np.interp(times, person['times'], np.asarray(person['xy'])[:, 1])
+        d = np.hypot(points[:, 0] - px, points[:, 1] - py)
+        centre = np.minimum(centre, d)
+        body = np.minimum(body, d - float(person['radius']) - robot_radius)
+    out['min_person_distance_m'] = float(centre.min())
+    out['intimate_time_s'] = _zone_time(times, body < INTIMATE_ZONE_M)
+    out['personal_time_s'] = _zone_time(times, centre < PERSONAL_ZONE_M)
+    return out

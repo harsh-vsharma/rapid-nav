@@ -8,6 +8,7 @@ need no simulation.
 """
 
 import csv
+import hashlib
 import itertools
 import json
 import math
@@ -35,12 +36,43 @@ DEFAULT_COMPARISONS = (
     ('flow', 'oracle'),
     ('fused', 'flow'),
     ('fused', 'off'),
+    # the lidar-only baseline and the ablations (M4, M5)
+    ('lidar_kf', 'off'),
+    ('fused', 'lidar_kf'),
+    ('fused', 'fused_const_sigma'),
+    ('fused', 'fused_no_gov'),
+    ('fused', 'lidar_kf_gov'),
+    ('oracle', 'oracle_h0'),
+    ('oracle', 'oracle_h1'),
+)
+
+# The social navigation metrics of a run (results.json 'social'); the record key is the name
+# without the unit suffix. Bundles written before these existed give None.
+SOCIAL_FIELDS = (
+    ('path_length', 'path_length_m'),
+    ('min_person_distance', 'min_person_distance_m'),
+    ('intimate_time', 'intimate_time_s'),
+    ('personal_time', 'personal_time_s'),
+    ('path_irregularity', 'path_irregularity_rad_per_m'),
 )
 
 
 # ---------------------------------------------------------------------------------------------
 # Matrices
 # ---------------------------------------------------------------------------------------------
+
+# A hazards word of a matrix is a launch value of sim.launch.py, or a profile: a launch value plus
+# the switches of an ablation. Each maps to (hazards launch value, extra nav-smoke options).
+HAZARD_PROFILES = {
+    'fused_const_sigma': ('fused', ['--sigma-mode', 'constant']),
+    'fused_no_gov': ('fused', ['--no-governor']),
+    'oracle_h0': ('oracle', ['--horizon', '0.0']),
+    'oracle_h1': ('oracle', ['--horizon', '1.0']),
+    'lidar_kf_gov': ('lidar_kf_gov', []),
+}
+FLOW_BACKEND_DEFAULT = 'raft_small'
+FLOW_DEVICE_DEFAULT = 'auto'
+
 
 def _word(value):
     """Return a matrix entry as text; YAML 1.1 reads an unquoted off/on as False/True."""
@@ -69,6 +101,9 @@ def load_matrix(path):
         'repeats': int(raw['repeats']),
         'seed': int(raw.get('seed', 7)),
         'track_check': bool(raw.get('track_check', False)),
+        'flow_backend': str(raw.get('flow_backend', FLOW_BACKEND_DEFAULT)),
+        'flow_device': str(raw.get('flow_device', FLOW_DEVICE_DEFAULT)),
+        'jitter': bool(raw.get('jitter', False)),
     }
     if matrix['repeats'] < 1:
         raise ValueError('{}: repeats must be at least 1'.format(path))
@@ -78,12 +113,51 @@ def load_matrix(path):
     return matrix
 
 
+def hazard_profile(word):
+    """Return (hazards launch value, extra nav-smoke options) of a matrix's hazards word."""
+    base, options = HAZARD_PROFILES.get(word, (word, []))
+    return base, list(options)
+
+
+def jitter_seed(matrix_seed, scenario, repeat):
+    """
+    Return the scenario seed of a jittered run: a hash of (matrix seed, scenario, repeat).
+
+    Every controller and hazards cell of one repeat gets the same seed, so they see the same
+    jittered scenario and the paired comparisons stay paired; repeats differ.
+    """
+    text = '{}|{}|{}'.format(int(matrix_seed), scenario, int(repeat))
+    return int(hashlib.sha256(text.encode('utf-8')).hexdigest()[:8], 16) % (2 ** 31)
+
+
+def smoke_options(run, matrix):
+    """
+    Return the nav-smoke options of a run beyond scenario, controller, hazards and rtf.
+
+    A profile adds --label (the bundle's name) and its switches; a jittered matrix adds
+    --scenario-seed; a matrix with a flow backend or device other than the defaults adds those.
+    A plain run of an old matrix gets none, so its command is the same as before.
+    """
+    _, options = hazard_profile(run['hazards'])
+    if run['hazards'] in HAZARD_PROFILES and options:
+        options = ['--label', run['hazards']] + options
+    if run.get('scenario_seed') is not None:
+        options += ['--scenario-seed', str(run['scenario_seed'])]
+    if matrix.get('flow_backend', FLOW_BACKEND_DEFAULT) != FLOW_BACKEND_DEFAULT:
+        options += ['--flow-backend', matrix['flow_backend']]
+    if matrix.get('flow_device', FLOW_DEVICE_DEFAULT) != FLOW_DEVICE_DEFAULT:
+        options += ['--flow-device', matrix['flow_device']]
+    return options
+
+
 def expand(matrix):
     """
     Return the ordered runs: repeats outer, the cells shuffled with the seed inside each repeat.
 
     One random generator, seeded once, shuffles the cells repeat by repeat, so a matrix with more
-    repeats starts with the same order as one with fewer.
+    repeats starts with the same order as one with fewer. Each run also carries its launch
+    hazards value ('launch_hazards'), its scenario seed (None without jitter) and its nav-smoke
+    options ('options').
     """
     cells = list(itertools.product(matrix['scenarios'], matrix['controllers'], matrix['hazards']))
     rng = random.Random(matrix['seed'])
@@ -92,11 +166,16 @@ def expand(matrix):
         order = list(cells)
         rng.shuffle(order)
         for scenario, controller, hazards in order:
-            runs.append({
+            run = {
                 'scenario': scenario, 'controller': controller, 'hazards': hazards,
                 'repeat': repeat, 'rtf': matrix['rtf'],
                 'track_check': bool(matrix['track_check'] and hazards == 'flow'),
-            })
+                'launch_hazards': hazard_profile(hazards)[0],
+                'scenario_seed': (jitter_seed(matrix['seed'], scenario, repeat)
+                                  if matrix.get('jitter') else None),
+            }
+            run['options'] = smoke_options(run, matrix)
+            runs.append(run)
     return runs
 
 
@@ -186,17 +265,25 @@ def _results_path(bundle):
     return None
 
 
+def _empty_fields():
+    """Return the per-run fields with nothing known yet."""
+    out = {'success': None, 'collisions': None, 'min_clearance': None, 'closest_approach': None,
+           'time': None, 'valid': False, 'reason': '', 'goals': 0, 'goals_reached': 0,
+           'rtf': None}
+    out.update({key: None for key, _ in SOCIAL_FIELDS})
+    return out
+
+
 def parse_bundle(path):
     """
     Return the per-run fields of a nav_run bundle.
 
     Keys: success, collisions, min_clearance, closest_approach, time, valid, reason (why it is
-    invalid, else ''), goals, goals_reached, rtf. A bundle that lacks a needed field is invalid
-    with the reason; its other fields are None.
+    invalid, else ''), goals, goals_reached, rtf, and the social metrics of SOCIAL_FIELDS (None
+    for bundles without them; they do not decide validity). A bundle that lacks a needed field
+    is invalid with the reason; its other fields are None.
     """
-    out = {'success': None, 'collisions': None, 'min_clearance': None, 'closest_approach': None,
-           'time': None, 'valid': False, 'reason': '', 'goals': 0, 'goals_reached': 0,
-           'rtf': None}
+    out = _empty_fields()
     results = _results_path(path)
     if results is None:
         out['reason'] = 'no results.json with goals'
@@ -204,6 +291,10 @@ def parse_bundle(path):
     with open(results, encoding='utf-8') as handle:
         data = json.load(handle)
     out['rtf'] = data.get('rtf')
+    social = data.get('social') or {}
+    for key, field in SOCIAL_FIELDS:
+        value = social.get(field)
+        out[key] = float(value) if isinstance(value, (int, float)) else None
     goals = data.get('goals')
     if not goals:
         out['reason'] = 'no goals'
@@ -247,10 +338,8 @@ def parse_index(directory):
         if row['bundle'] and os.path.isdir(os.path.join(directory, row['bundle'])):
             record.update(parse_bundle(os.path.join(directory, row['bundle'])))
         else:
-            record.update({'success': None, 'collisions': None, 'min_clearance': None,
-                           'closest_approach': None, 'time': None, 'valid': False,
-                           'reason': 'no bundle (exit {})'.format(row['exit_code']), 'goals': 0,
-                           'goals_reached': 0, 'rtf': None})
+            record.update(_empty_fields())
+            record['reason'] = 'no bundle (exit {})'.format(row['exit_code'])
         records.append(record)
     return records
 
@@ -324,7 +413,27 @@ def cell_stats(records):
             'time_mean': _mean_sd([r['time'] for r in valid])[0],
             'time_sd': _mean_sd([r['time'] for r in valid])[1],
         })
+        cells[-1].update(social_cell(valid))
     return cells
+
+
+def social_cell(valid):
+    """
+    Return the social metrics of a cell's valid runs: mean and sd per metric (runs that have it).
+
+    Also the share of runs that never entered the intimate zone, with its Wilson interval.
+    """
+    out = {}
+    for key, _ in SOCIAL_FIELDS:
+        values = [r[key] for r in valid if r.get(key) is not None]
+        out[key + '_n'] = len(values)
+        out[key + '_mean'], out[key + '_sd'] = _mean_sd(values)
+    times = [r['intimate_time'] for r in valid if r.get('intimate_time') is not None]
+    free = sum(1 for t in times if t == 0.0)
+    out['intimate_free'] = free
+    out['intimate_free_rate'] = free / len(times) if times else None
+    out['intimate_free_ci'] = wilson(free, len(times))
+    return out
 
 
 def paired_differences(records, scenario, controller, a, b):
@@ -345,6 +454,18 @@ def paired_differences(records, scenario, controller, a, b):
     clearance = [first[r]['min_clearance'] - second[r]['min_clearance'] for r in repeats]
     collisions = [first[r]['collisions'] - second[r]['collisions'] for r in repeats]
     return clearance, collisions, repeats
+
+
+def paired_metric(records, scenario, controller, a, b, key):
+    """Return the paired differences A - B of one metric, by repeat, where both have it."""
+    by_repeat = {}
+    for record in records:
+        same = (record['scenario'], record['controller']) == (scenario, controller)
+        if same and record['valid'] and record.get(key) is not None:
+            by_repeat.setdefault(record['hazards'], {})[record['repeat']] = record[key]
+    first = by_repeat.get(a, {})
+    second = by_repeat.get(b, {})
+    return [first[r] - second[r] for r in sorted(set(first) & set(second))]
 
 
 def available_comparisons(records, comparisons=DEFAULT_COMPARISONS):
@@ -369,21 +490,30 @@ def pair_stats(records, comparisons=None, seed=7):
         for a, b in comparisons:
             all_clearance = []
             all_collisions = []
+            all_social = {key: [] for key, _ in SOCIAL_FIELDS}
             for scenario in scenarios:
                 clearance, collisions, _ = paired_differences(records, scenario, controller, a, b)
                 if not clearance:
                     continue
                 all_clearance += clearance
                 all_collisions += collisions
+                social = {}
+                for key, _ in SOCIAL_FIELDS:
+                    diffs = paired_metric(records, scenario, controller, a, b, key)
+                    all_social[key] += diffs
+                    social[key] = (len(diffs), bootstrap_mean(diffs, seed))
                 rows.append({'scenario': scenario, 'controller': controller, 'a': a, 'b': b,
                              'n_pairs': len(clearance),
                              'clearance': bootstrap_mean(clearance, seed),
-                             'collisions': bootstrap_mean(collisions, seed)})
+                             'collisions': bootstrap_mean(collisions, seed),
+                             'social': social})
             if all_clearance:
                 pooled.append({'scenario': 'all', 'controller': controller, 'a': a, 'b': b,
                                'n_pairs': len(all_clearance),
                                'clearance': bootstrap_mean(all_clearance, seed),
-                               'collisions': bootstrap_mean(all_collisions, seed)})
+                               'collisions': bootstrap_mean(all_collisions, seed),
+                               'social': {key: (len(v), bootstrap_mean(v, seed))
+                                          for key, v in all_social.items()}})
     return rows, pooled
 
 
@@ -461,6 +591,51 @@ def pair_table_rows(pairs):
     return header, rows
 
 
+SOCIAL_LABELS = {
+    'path_length': ('path length m', 2),
+    'min_person_distance': ('min person distance m', 3),
+    'intimate_time': ('intimate zone s', 2),
+    'personal_time': ('personal zone s', 2),
+    'path_irregularity': ('path irregularity rad/m', 3),
+}
+
+
+def social_cell_rows(cells):
+    """Return (header, rows) of the per-cell social metrics table: mean (sd) and n per metric."""
+    header = ['scenario', 'controller', 'hazards', 'n valid'] + [
+        '{} mean (sd)'.format(SOCIAL_LABELS[key][0]) for key, _ in SOCIAL_FIELDS] + [
+        'no intimate intrusion (95 % CI)']
+    rows = []
+    for c in cells:
+        row = [c['scenario'], c['controller'], c['hazards'], str(c['n_valid'])]
+        for key, _ in SOCIAL_FIELDS:
+            digits = SOCIAL_LABELS[key][1]
+            if not c.get(key + '_n'):
+                row.append('-')
+            else:
+                row.append('{} ({})'.format(_fmt(c[key + '_mean'], digits),
+                                            _fmt(c[key + '_sd'], digits)))
+        row.append(_rate(c.get('intimate_free_rate'), c.get('intimate_free_ci')))
+        rows.append(row)
+    return header, rows
+
+
+def social_pair_rows(pairs):
+    """Return (header, rows) of the paired social differences A - B (one row per metric)."""
+    header = ['scenario', 'controller', 'A against B', 'metric', 'pairs', 'A-B (95 % CI)',
+              'reading']
+    rows = []
+    for p in pairs:
+        for key, _ in SOCIAL_FIELDS:
+            n, interval = p.get('social', {}).get(key, (0, None))
+            if not n:
+                continue
+            rows.append([p['scenario'], p['controller'], '{} vs {}'.format(p['a'], p['b']),
+                         SOCIAL_LABELS[key][0], str(n), _interval(interval),
+                         interval_words(interval, n)])
+    return header, rows
+
+
 def markdown_table(header, rows):
     """Return a Markdown table as text."""
     lines = ['| ' + ' | '.join(header) + ' |', '|' + '---|' * len(header)]
@@ -482,10 +657,17 @@ def write_csv(path, header, rows):
 # ---------------------------------------------------------------------------------------------
 
 def _runs_to_tsv(runs):
-    """Print runs as tab-separated lines: scenario controller hazards repeat rtf track_check."""
+    """
+    Print runs as tab-separated lines.
+
+    Columns: scenario controller hazards repeat rtf track_check launch_hazards options (the
+    nav-smoke options joined by spaces; empty for a plain run).
+    """
     for run in runs:
         print('\t'.join([run['scenario'], run['controller'], run['hazards'], str(run['repeat']),
-                         repr(run['rtf']), '1' if run['track_check'] else '0']))
+                         repr(run['rtf']), '1' if run['track_check'] else '0',
+                         run.get('launch_hazards', run['hazards']),
+                         ' '.join(run.get('options', []))]))
 
 
 def main(argv=None):

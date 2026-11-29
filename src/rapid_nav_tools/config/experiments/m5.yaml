@@ -1,0 +1,13 @@
+# M5: ablations of the design. The fused source against constant uncertainty, without the speed
+# governor and the lidar-only tracker with the governor; true velocities with prediction horizons
+# of 2 s (the default), 0 s and 1 s. 280 runs at RTF 1, jittered like M4.
+name: m5
+rtf: 1.0
+scenarios: [crossing, crowd]
+controllers: [dwb, mppi]
+hazards: [fused, fused_const_sigma, fused_no_gov, lidar_kf_gov, oracle, oracle_h0, oracle_h1]
+repeats: 10
+seed: 13
+jitter: true
+flow_backend: frame_route
+flow_device: cuda

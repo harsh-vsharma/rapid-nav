@@ -1,5 +1,6 @@
 """Tests of rapid_nav_tools.scenarios, with hand-computed values."""
 
+import copy
 import math
 import os
 import xml.etree.ElementTree as ET
@@ -11,6 +12,7 @@ from rapid_nav_tools.checks import occupied_cells_xy
 from rapid_nav_tools.scenarios import (
     body_command,
     inertia,
+    jitter_scenario,
     obstacle_sdf,
     obstacle_topics,
     PathFollower,
@@ -338,3 +340,38 @@ def test_sdf_has_the_texture_and_keeps_the_flat_colour():
         material = root.find('.//visual/material')
         assert material.find('ambient') is not None and material.find('diffuse') is not None
         assert material.find('pbr/metal/albedo_map').text == TEXTURE_URI
+
+
+def test_jitter_scenario():
+    """Every mover's speed x U(0.85, 1.15), robot_within +- 0.3 m, deterministic per seed."""
+    scenario = {
+        'goals': [{'x': 0, 'y': 0, 'yaw': 0}, {'x': 1, 'y': 0, 'yaw': 0}],
+        'obstacles': [
+            {'name': 'walker_1', 'shape': 'person', 'speed': 0.5, 'path': [],
+             'start': {'goal': 2, 'robot_within': 2.2, 'of': {'x': 1.5, 'y': 0.0}}},
+            {'name': 'walker_2', 'shape': 'person', 'speed': 0.4, 'path': [],
+             'start': {'goal': 2}},
+            {'name': 'cart_c', 'shape': 'cart', 'speed': 0.4, 'path': []},
+        ]}
+    original = copy.deepcopy(scenario)
+    same, applied = jitter_scenario(scenario, -1)
+    assert same == original and applied == {}
+    assert jitter_scenario(scenario, None) == (original, {})
+    out, applied = jitter_scenario(scenario, 5)
+    assert scenario == original  # the input is not changed
+    assert out == jitter_scenario(scenario, 5)[0]
+    assert out != jitter_scenario(scenario, 6)[0]
+    w1, w2, cart = out['obstacles']
+    assert 0.5 * 0.85 <= w1['speed'] <= 0.5 * 1.15
+    assert 0.4 * 0.85 <= w2['speed'] <= 0.4 * 1.15
+    assert 1.9 <= w1['start']['robot_within'] <= 2.5
+    assert 'robot_within' not in w2['start']
+    assert 0.4 * 0.85 <= cart['speed'] <= 0.4 * 1.15
+    assert len({w1['speed'] / 0.5, w2['speed'] / 0.4, cart['speed'] / 0.4}) == 3
+    assert applied == {'walker_1': {'speed': w1['speed'],
+                                    'robot_within': w1['start']['robot_within']},
+                       'walker_2': {'speed': w2['speed']},
+                       'cart_c': {'speed': cart['speed']}}
+    for seed in range(200):
+        values = jitter_scenario(scenario, seed)[0]['obstacles']
+        assert 0.425 - 1e-9 <= values[0]['speed'] <= 0.575 + 1e-9

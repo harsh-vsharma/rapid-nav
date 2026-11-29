@@ -10,6 +10,7 @@ from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from rapid_nav_tools.scenarios import (
     body_command,
+    jitter_scenario,
     obstacle_sdf,
     obstacle_topics,
     PathFollower,
@@ -54,6 +55,8 @@ class ObstacleDriver(Node):
         """Declare the scenario parameter; the rest is set up once the obstacles exist."""
         super().__init__('obstacle_driver')
         self.declare_parameter('scenario', '')
+        # Below zero: the scenario as written; else the seed of the movers' jitter.
+        self.declare_parameter('seed', -1)
 
     def setup(self, scenario_name, obstacles):
         """Create the publishers, subscribers and timers for the given obstacles."""
@@ -176,7 +179,10 @@ def main(args=None):
         node.destroy_node()
         rclpy.shutdown()
         return 1
-    scenario = scenarios[name]
+    scenario, applied = jitter_scenario(scenarios[name], node.get_parameter('seed').value)
+    if applied:
+        print('scenario {} jittered (seed {}): {}'.format(
+            name, node.get_parameter('seed').value, applied))
     validate_scenario(name, scenario)
     obstacles = scenario.get('obstacles') or []
     if not obstacles:

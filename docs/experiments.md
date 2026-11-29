@@ -14,8 +14,34 @@ configurations, the number of repeats, the simulation speed (`rtf`) and a seed.
 | `pilot` | `crossing` x `dwb` x `off`, `oracle` x 2 repeats; checks the tools | 4 | RTF 1 |
 | `m1` | geometry against knowing the motion: `crossing`, `head_on`, `crowd` x `dwa`, `dwb`, `rpp` x `off`, `oracle_static`, `oracle` x 5 repeats | 135 | RTF 1 |
 | `m2` | vision: the same scenarios x `dwb` x `off`, `oracle`, `flow` x 5 repeats; `track_check` runs on every `flow` run | 45 | RTF 0.25 |
+| `m4` | the main comparison: `crossing`, `head_on`, `crowd` x `dwb`, `rpp`, `mppi` x `off`, `lidar_kf`, `oracle_static`, `oracle`, `flow`, `fused` x 10 jittered repeats; flow on `frame_route`, CUDA | 540 | RTF 1 |
+| `m5` | ablations: `crossing`, `crowd` x `dwb`, `mppi` x `fused`, `fused_const_sigma`, `fused_no_gov`, `lidar_kf_gov`, `oracle`, `oracle_h0`, `oracle_h1` x 10 jittered repeats; same flow setup | 280 | RTF 1 |
 
 Quote `off` in a matrix file (`"off"`): unquoted, YAML reads it as a boolean.
+
+**Optional keys.** `flow_backend` (default `raft_small`) and `flow_device` (default `auto`) choose the flow node of the
+camera sources; `jitter` (default `false`) varies the scenario per repeat (below). A matrix without them runs exactly
+as before.
+
+**Hazard profiles.** A hazards entry is either a value of `hazards:=` (`off`, `oracle`, `oracle_static`, `flow`,
+`fused`, `lidar_kf`, `lidar_kf_gov`) or a profile, a value plus the switch of one ablation:
+
+| profile | launch | ablation |
+|---|---|---|
+| `fused_const_sigma` | `hazards:=fused sigma_mode:=constant` | every camera track gets σ_p 0.10 m, σ_v 0.25 m/s instead of the reliability-scaled spread |
+| `fused_no_gov` | `hazards:=fused governor:=false` | no time-to-collision governor |
+| `oracle_h0` | `hazards:=oracle hazard_horizon:=0.0` | no prediction: the hazard layer paints the current positions only |
+| `oracle_h1` | `hazards:=oracle hazard_horizon:=1.0` | a 1 s prediction horizon instead of 2 s |
+| `lidar_kf_gov` | `hazards:=lidar_kf_gov` | the lidar-only tracker with the governor |
+
+A profile's bundles and its index rows carry the profile's name, so the report compares it like any other configuration.
+
+**Jitter.** With `jitter: true` every run gets a scenario seed from the matrix seed, the scenario and the repeat
+(`sha256`), so all controllers and configurations of one repeat meet the same scenario (the pairs stay paired) while
+the repeats differ. The seed goes to the launch (`scenario_seed:=`) and to `nav_run`; with it every moving obstacle's
+speed is multiplied by its own draw from U(0.85, 1.15) (at most 1.0 m/s) and a start trigger with a distance
+(`robot_within`, only in `crossing`) moves by U(-0.3, 0.3) m. The drawn values are written to `results.json`
+(`scenario_seed`, `jitter`), and the validity checks use them.
 
 **Order.** The repeats are the outer loop. Inside each repeat the cells are shuffled with the file's seed, so a slow
 drift of the machine (heat, other load) spreads over all configurations instead of favouring one. A matrix with more
@@ -59,6 +85,14 @@ that is only partly done: each cell shows its own n.
 episodes. Minimum clearance: the smallest distance between the robot's body and a moving obstacle over the run, in
 metres; negative means overlap. Time: the mean time per goal. A run counts as *valid* only if the scenario played out as
 scripted (the validity rows of the bundle all pass); invalid runs are left out of the statistics and listed per cell.
+
+**Social navigation metrics.** Every run's `results.json` also holds, from ground truth: the path length (m), the time
+(sim s), the minimum centre-to-centre distance to any person (the walkers, not the cart), the time in the intimate zone
+(body-to-body clearance below 0.45 m), the time in the personal zone (centre distance below 1.2 m) and the path
+irregularity (the robot's total heading change per metre of path, rad/m). They are stored per goal and for the whole run
+(`social`). The report adds a table per cell (mean and standard deviation, and the share of runs that never entered the
+intimate zone with its Wilson interval) and the paired differences of each metric. Bundles from before these metrics
+parse as before; the social tables appear only when bundles have them.
 
 **Per cell.** Success rate and collision-free rate (runs with no collision) with Wilson 95 % intervals; mean and
 standard deviation of collisions, minimum clearance and time; the median clearance.

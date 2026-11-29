@@ -11,7 +11,8 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 ODOM_TF_MODES = ('ekf', 'wheel')
-CONTROLLERS = ('dwa', 'dwb', 'rpp')
+CONTROLLERS = ('dwa', 'dwb', 'rpp', 'mppi')
+HAZARDS = ('off', 'oracle', 'oracle_static', 'flow', 'fused', 'lidar_kf', 'lidar_kf_gov')
 
 
 def generate_launch_description():
@@ -56,13 +57,20 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'controller',
             default_value='dwa',
-            description="Controller of the navigation stack: 'dwa' (ours), 'dwb' or 'rpp'.",
+            description="Controller of the navigation stack: 'dwa' (ours), 'dwb', 'rpp' or "
+                        "'mppi'.",
         ),
         DeclareLaunchArgument(
             'scenario',
             default_value='',
             description='Scenario of nav_scenarios.yaml whose moving obstacles to start '
                         '(empty: none).',
+        ),
+        DeclareLaunchArgument(
+            'scenario_seed',
+            default_value='-1',
+            description="Seed of the jitter of the scenario's movers (speeds, trigger distances); "
+                        'below zero: the scenario as written.',
         ),
         DeclareLaunchArgument(
             'rtf',
@@ -76,14 +84,29 @@ def generate_launch_description():
             default_value='off',
             description="Hazard layer in the costmaps: 'off', 'oracle' (true obstacle "
                         "velocities), 'oracle_static' (positions only; the ablation), 'flow' "
-                        "(camera tracks) or 'fused' (lidar and camera tracks in one filter, with "
-                        'uncertainty, and the speed governor).',
+                        "(camera tracks), 'fused' (lidar and camera tracks in one filter, with "
+                        "uncertainty, and the speed governor), 'lidar_kf' (the same filter on "
+                        "the lidar alone, no camera, no governor) or 'lidar_kf_gov' (lidar_kf "
+                        'with the governor).',
         ),
         DeclareLaunchArgument(
             'governor',
             default_value='true',
             description="With hazards 'fused': start the time-to-collision speed governor "
                         "('false': the ablation without it).",
+        ),
+        DeclareLaunchArgument(
+            'hazard_horizon',
+            default_value='2.0',
+            description='Prediction horizon of both hazard layers in seconds (0: the current '
+                        'positions only; the horizon ablation).',
+        ),
+        DeclareLaunchArgument(
+            'sigma_mode',
+            default_value='reliability',
+            description="With hazards 'fused': the camera tracks' sigmas, 'reliability' (the "
+                        "cluster spread scaled by the frame reliability) or 'constant' (the same "
+                        'for every track; the ablation).',
         ),
         DeclareLaunchArgument(
             'perception',
@@ -154,17 +177,22 @@ def launch_setup(context):
             'navigation:=true already starts the planning stack; do not pass planning:=true too'
         )
     hazards = LaunchConfiguration('hazards').perform(context).strip().lower()
-    if hazards not in ('off', 'oracle', 'oracle_static', 'flow', 'fused'):
+    if hazards not in HAZARDS:
         raise RuntimeError(
-            "hazards must be 'off', 'oracle', 'oracle_static', 'flow' or 'fused', got '{}'".format(
-                hazards)
+            "hazards must be 'off', 'oracle', 'oracle_static', 'flow', 'fused', 'lidar_kf' or "
+            "'lidar_kf_gov', got '{}'".format(hazards)
         )
+    sigma_mode = LaunchConfiguration('sigma_mode').perform(context).strip().lower()
+    if sigma_mode not in ('reliability', 'constant'):
+        raise RuntimeError(
+            "sigma_mode must be 'reliability' or 'constant', got '{}'".format(sigma_mode))
+    hazard_horizon = LaunchConfiguration('hazard_horizon').perform(context).strip()
     governor = LaunchConfiguration('governor').perform(context).strip().lower()
     if governor not in ('true', 'false'):
         raise RuntimeError("governor must be 'true' or 'false', got '{}'".format(governor))
     if controller not in CONTROLLERS:
         raise RuntimeError(
-            "controller must be 'dwa', 'dwb' or 'rpp', got '{}'".format(controller)
+            "controller must be 'dwa', 'dwb', 'rpp' or 'mppi', got '{}'".format(controller)
         )
     if navigation:
         navigation_launch = os.path.join(
@@ -175,6 +203,7 @@ def launch_setup(context):
                 ('controller', controller),
                 ('hazards', hazards),
                 ('governor', governor),
+                ('hazard_horizon', hazard_horizon),
                 ('use_sim_time', 'true'),
                 ('x', x),
                 ('y', y),
@@ -199,7 +228,10 @@ def launch_setup(context):
     if scenario:
         nodes.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(share, 'launch', 'scenario.launch.py')),
-            launch_arguments=[('scenario', scenario), ('hazards', hazards)],
+            launch_arguments=[
+                ('scenario', scenario), ('hazards', hazards),
+                ('scenario_seed', LaunchConfiguration('scenario_seed').perform(context).strip()),
+            ],
         ))
 
     if odom_tf == 'ekf':
@@ -239,7 +271,8 @@ def launch_setup(context):
         # With 'fused' the camera tracks carry their uncertainty and go to the fusion node.
         tracker_parameters = {'use_sim_time': True}
         if fused:
-            tracker_parameters.update({'topic': '/obstacles/flow', 'uncertainty': True})
+            tracker_parameters.update({'topic': '/obstacles/flow', 'uncertainty': True,
+                                       'sigma_mode': sigma_mode})
         nodes.append(Node(
             package='rapid_nav_perception',
             executable='flow_tracker',
@@ -247,7 +280,9 @@ def launch_setup(context):
             output='screen',
             parameters=[tracker_parameters],
         ))
-    if fused:
+    if fused or hazards in ('lidar_kf', 'lidar_kf_gov'):
+        # The lidar-only source is the fusion node without camera tracks: tracks are born from
+        # lidar clusters in both cases, so only the camera updates are missing.
         nodes.append(Node(
             package='rapid_nav_perception',
             executable='fusion_node',

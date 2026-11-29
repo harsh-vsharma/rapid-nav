@@ -9,7 +9,10 @@ truth.
 With the parameter `uncertainty` true (the fused hazard source) each track also carries the
 reliability r of its latest frame as its confidence, and a position and velocity sigma from the
 spread of its cluster scaled by 1 / r (tracking.frame_reliability, tracking.track_sigmas). With
-false (the default) the tracks are published exactly as before, sigmas 0.
+false (the default) the tracks are published exactly as before, sigmas 0. The parameter
+`sigma_mode` ('reliability', the default, or 'constant') chooses those sigmas: 'constant' gives
+every track the same position and velocity sigma (the ablation without the reliability-scaled
+uncertainty).
 """
 
 import collections
@@ -33,6 +36,9 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 IMAGE_HISTORY = 12
 REPORT_PERIOD_S = 5.0
+SIGMA_MODES = ('reliability', 'constant')
+CONSTANT_POSITION_SIGMA = 0.10
+CONSTANT_VELOCITY_SIGMA = 0.25
 
 
 def stamp_seconds(stamp):
@@ -52,6 +58,20 @@ def matrix_of(transform):
                  [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]]
     m[:3, 3] = [d.x, d.y, d.z]
     return m
+
+
+def cluster_sigmas(cluster_, reliability, mode='reliability'):
+    """
+    Return (position sigma, velocity sigma) of a cluster for the sigma mode.
+
+    'reliability' scales the cluster's spread by the frame reliability (tracking.track_sigmas);
+    'constant' returns the same values for every cluster and frame.
+    """
+    if mode == 'constant':
+        return CONSTANT_POSITION_SIGMA, CONSTANT_VELOCITY_SIGMA
+    if mode != 'reliability':
+        raise ValueError("sigma_mode must be 'reliability' or 'constant', got '{}'".format(mode))
+    return track_sigmas(cluster_, reliability)
 
 
 class FlowTracker(Node):
@@ -74,6 +94,11 @@ class FlowTracker(Node):
         self.declare_parameter('topic', '/obstacles/tracked')
         self.declare_parameter('uncertainty', False)
         self.uncertainty = bool(self.get_parameter('uncertainty').value)
+        self.declare_parameter('sigma_mode', 'reliability')
+        self.sigma_mode = str(self.get_parameter('sigma_mode').value).strip().lower()
+        if self.sigma_mode not in SIGMA_MODES:
+            raise ValueError("sigma_mode must be 'reliability' or 'constant', got '{}'".format(
+                self.sigma_mode))
         self.p = {name: self.get_parameter(name).value for name in self.DEFAULTS}
         self.target = self.get_parameter('target_frame').value
         self.tracker = Tracker(self.p['gate'], self.p['alpha'], self.p['max_track_age'],
@@ -174,7 +199,8 @@ class FlowTracker(Node):
             clusters = [c for c in clusters if math.hypot(c['vx'], c['vy']) >= p['min_speed']]
         if self.uncertainty:
             for c in clusters:
-                c['position_sigma'], c['velocity_sigma'] = track_sigmas(c, self.reliability)
+                c['position_sigma'], c['velocity_sigma'] = cluster_sigmas(
+                    c, self.reliability, self.sigma_mode)
                 c['reliability'] = self.reliability
         self.tracker.update(clusters, t1)
         self.publish(s1, t1)

@@ -78,6 +78,7 @@ The node logs the simulated seconds spent under a limit (`limited_s`) and the lo
 | node | parameter | default | meaning |
 |---|---|---|---|
 | `flow_tracker` | `uncertainty` | `false` | publish confidence = r and the sigmas (the fused launch sets true) |
+| `flow_tracker` | `sigma_mode` | `reliability` | `constant`: σ_p 0.10 m and σ_v 0.25 m/s for every track (launch argument `sigma_mode`, fused only) |
 | `fusion_node` | `link`, `min_points`, `static_clearance` | `0.15`, `3`, `0.15` | lidar clustering (m, points, m) |
 | `fusion_node` | `q`, `lidar_sigma`, `init_velocity_sigma` | `0.5`, `0.05`, `1.0` | filter noise |
 | `fusion_node` | `gate`, `confirm`, `max_age` | `9.21`, `3`, `1.0` | association and track life |
@@ -109,6 +110,11 @@ The simulation runs at a quarter of real time for the same reason as with `hazar
 - `flow` against `off`: the camera source alone, as in M2.
 - `fused` against `flow`: what the lidar, the filter and the risk cost add.
 - `fused` with `governor:=false` (`--no-governor`) against `fused`: what the reactive speed limit adds.
+- `fused` against `lidar_kf`: what the camera adds to the same filter (lidar tracks alone, no governor).
+- `fused` with `sigma_mode:=constant` against `fused`: what the reliability-scaled uncertainty adds.
+
+M4 and M5 run these comparisons with jittered repeats (profiles `fused_const_sigma`, `fused_no_gov`, `lidar_kf_gov`;
+see [experiments.md](experiments.md)).
 
 The matrix `m3` (`src/rapid_nav_tools/config/experiments/m3.yaml`) runs crossing, head_on and crowd with dwb and
 `off`, `flow`, `fused`, three repeats each, at RTF 0.25. The governor ablation runs are separate `nav-smoke` calls.

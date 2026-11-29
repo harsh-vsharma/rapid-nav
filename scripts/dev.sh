@@ -8,10 +8,12 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROS_DISTRO="${ROS_DISTRO:-jazzy}"
 IMAGE=rapid-nav-dev:$ROS_DISTRO
 if [ "$ROS_DISTRO" = jazzy ]; then
-    VOLUME=rapid-nav-ws
+    DEFAULT_VOLUME=rapid-nav-ws
 else
-    VOLUME=rapid-nav-ws-$ROS_DISTRO
+    DEFAULT_VOLUME=rapid-nav-ws-$ROS_DISTRO
 fi
+# RAPID_NAV_VOLUME names another workspace volume (e.g. for a second checkout).
+VOLUME="${RAPID_NAV_VOLUME:-$DEFAULT_VOLUME}"
 
 # -t only when stdout is a terminal
 TTY=""
@@ -39,14 +41,20 @@ usage: [ROS_DISTRO=jazzy|lyrical] scripts/dev.sh <command>
                   planning stack + planner_check; offline (static localisation) on the map, or with
                   --sim the simulation with AMCL (arena only); the bundle goes to
                   planner_check_docker_<map>_<time>/
-  nav-smoke <tour|unmapped|crossing|head_on|crowd> <dwa|dwb|rpp> [off|oracle|oracle_static|flow|fused] [--rtf <x>] [--no-governor]
+  nav-smoke <tour|unmapped|crossing|head_on|crowd> <dwa|dwb|rpp|mppi> [off|oracle|oracle_static|flow|fused|lidar_kf|lidar_kf_gov] [--rtf <x>] [--no-governor]
+            [--sigma-mode <reliability|constant>] [--horizon <s>] [--scenario-seed <n>]
+            [--flow-backend <name>] [--flow-device <auto|cpu|cuda>] [--label <name>]
                   navigation stack in the simulation + nav_run (goal runs scored on ground truth,
                   against the moving obstacles of the crossing, head_on and crowd scenarios);
                   the optional third word starts the hazard layer with the true obstacle velocities
                   (oracle), positions only (oracle_static), the camera's RAFT flow (flow) or lidar and
-                  camera fused with uncertainty plus the speed governor (fused); default off;
-                  --no-governor runs fused without the governor (the bundle name gains _nogov); the bundle goes to
-                  nav_run_<scenario>_<controller>[_<hazards>][_nogov]_<time>/
+                  camera fused with uncertainty plus the speed governor (fused), or the lidar
+                  tracks alone without (lidar_kf) or with the governor (lidar_kf_gov); default off;
+                  --no-governor runs fused without the governor (the bundle name gains _nogov);
+                  --sigma-mode, --horizon (s, the hazard layers' prediction horizon),
+                  --scenario-seed (jitter of the walkers), --flow-backend and --flow-device go
+                  to the launch; --label replaces the hazards word in the bundle name; the
+                  bundle goes to nav_run_<scenario>_<controller>[_<hazards>][_nogov]_<time>/
                   (--rtf <x>, or the RTF environment variable, sets the simulation's target real-time
                   factor; default 1.0, nothing changed)
   track-smoke <crossing|head_on|crowd> [--rtf <x>]
@@ -186,20 +194,42 @@ case "${1:-}" in
         shift
         extract_rtf ${1+"$@"}
         governor=true
+        extra_launch=""
+        seed_arg=""
+        label=""
         words=()
-        for word in ${REST[@]+"${REST[@]}"}; do
-            if [ "$word" = "--no-governor" ]; then governor=false; else words+=("$word"); fi
+        set -- ${REST[@]+"${REST[@]}"}
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --no-governor) governor=false; shift ;;
+                --sigma-mode|--horizon|--scenario-seed|--flow-backend|--flow-device|--label)
+                    [ "$#" -ge 2 ] || { echo "nav-smoke: $1 needs a value" >&2; exit 2; }
+                    case "$2" in
+                        *[!A-Za-z0-9._-]*|"") echo "nav-smoke: bad value for $1: $2" >&2; exit 2 ;;
+                    esac
+                    case "$1" in
+                        --sigma-mode) extra_launch="$extra_launch sigma_mode:=$2" ;;
+                        --horizon) extra_launch="$extra_launch hazard_horizon:=$2" ;;
+                        --scenario-seed) extra_launch="$extra_launch scenario_seed:=$2"
+                                         seed_arg=" --scenario-seed $2" ;;
+                        --flow-backend) extra_launch="$extra_launch flow_backend:=$2" ;;
+                        --flow-device) extra_launch="$extra_launch flow_device:=$2" ;;
+                        --label) label="$2" ;;
+                    esac
+                    shift 2 ;;
+                *) words+=("$1"); shift ;;
+            esac
         done
         set -- ${words[@]+"${words[@]}"}
         if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-            echo "usage: scripts/dev.sh nav-smoke <tour|unmapped|crossing|head_on|crowd> <dwa|dwb|rpp> [off|oracle|oracle_static|flow|fused] [--no-governor]" >&2
+            echo "usage: scripts/dev.sh nav-smoke <tour|unmapped|crossing|head_on|crowd> <dwa|dwb|rpp|mppi> [off|oracle|oracle_static|flow|fused|lidar_kf|lidar_kf_gov] [options]" >&2
             exit 2
         fi
         scenario="$1"
         controller="$2"
         hazards="${3:-off}"
         case "$hazards" in
-            off|oracle|oracle_static|flow|fused) ;;
+            off|oracle|oracle_static|flow|fused|lidar_kf|lidar_kf_gov) ;;
             *) echo "nav-smoke: unknown hazards $hazards" >&2; exit 2 ;;
         esac
         if [ "$governor" = "false" ] && [ "$hazards" != "fused" ]; then
@@ -210,16 +240,20 @@ case "${1:-}" in
             *) echo "nav-smoke: unknown scenario $scenario" >&2; exit 2 ;;
         esac
         case "$controller" in
-            dwa|dwb|rpp) ;;
+            dwa|dwb|rpp|mppi) ;;
             *) echo "nav-smoke: unknown controller $controller" >&2; exit 2 ;;
         esac
         stamp="$(date +%Y%m%d-%H%M%S)"
         tag=""
-        [ "$hazards" = "off" ] || tag="_$hazards"
-        [ "$governor" = "true" ] || tag="${tag}_nogov"
+        if [ -n "$label" ]; then
+            [ "$label" = "off" ] || tag="_$label"
+        else
+            [ "$hazards" = "off" ] || tag="_$hazards"
+            [ "$governor" = "true" ] || tag="${tag}_nogov"
+        fi
         bundle="/repo/nav_run_${scenario}_${controller}${tag}_$stamp"
-        launch_cmd="ros2 launch rapid_nav_bringup sim.launch.py headless:=true rviz:=false navigation:=true controller:=$controller scenario:=$scenario hazards:=$hazards governor:=$governor rtf:=$RTF"
-        check_cmd="ros2 run rapid_nav_tools nav_run --scenario $scenario --controller $controller --hazards $hazards --profile docker --out $bundle"
+        launch_cmd="ros2 launch rapid_nav_bringup sim.launch.py headless:=true rviz:=false navigation:=true controller:=$controller scenario:=$scenario hazards:=$hazards governor:=$governor rtf:=$RTF$extra_launch"
+        check_cmd="ros2 run rapid_nav_tools nav_run --scenario $scenario --controller $controller --hazards $hazards --profile docker --out $bundle$seed_arg${label:+ --label $label}"
         # Start the navigation stack in the background, run nav_run (it waits for the clock and the
         # navigation action server), copy the launch log into the bundle, stop the stack and exit
         # with nav_run's code.

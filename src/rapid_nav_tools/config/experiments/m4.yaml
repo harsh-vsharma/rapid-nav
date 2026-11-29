@@ -1,0 +1,15 @@
+# M4: the main navigation comparison. No hazard layer, the lidar-only tracker feeding the same
+# layer, positions only, true velocities, camera flow and the fused source, under three of Nav2's
+# controllers. 540 runs at RTF 1 (meant for machines with a GPU: the flow runs use frame_route on
+# CUDA). Each repeat jitters the movers' speeds and trigger distances with its own seed; all
+# cells of one repeat see the same jittered scenario.
+name: m4
+rtf: 1.0
+scenarios: [crossing, head_on, crowd]
+controllers: [dwb, rpp, mppi]
+hazards: ["off", lidar_kf, oracle_static, oracle, flow, fused]
+repeats: 10
+seed: 11
+jitter: true
+flow_backend: frame_route
+flow_device: cuda
