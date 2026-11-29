@@ -56,8 +56,8 @@ from rapid_nav_tools.checks import (
     yaw_from_quaternion,
 )
 from rapid_nav_tools.scenarios import (
-    obstacle_topics,
     jitter_scenario,
+    obstacle_topics,
     SHAPES,
     track_spec,
     validate_scenario,
