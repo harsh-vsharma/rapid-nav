@@ -227,3 +227,70 @@ def test_tables_are_markdown():
     header, rows = ex.cell_table_rows(cells)
     text = ex.markdown_table(header, rows)
     assert text.startswith('| scenario') and '1.00 [0.34, 1.00]' in text
+
+
+# ---------------------------------------------------------------------------------------------
+# Social navigation metrics
+# ---------------------------------------------------------------------------------------------
+
+SOCIAL = {'path_length_m': 9.5, 'time_s': 40.0, 'min_person_distance_m': 0.8,
+          'intimate_time_s': 0.0, 'personal_time_s': 3.2, 'path_irregularity_rad_per_m': 0.4}
+
+
+def test_old_bundles_parse_with_no_social_metrics(tmp_path):
+    write_bundle(tmp_path / 'b', [goal()])
+    run = ex.parse_bundle(str(tmp_path / 'b'))
+    assert run['valid']
+    for key, _ in ex.SOCIAL_FIELDS:
+        assert run[key] is None
+
+
+def test_new_bundles_carry_the_social_metrics(tmp_path):
+    write_bundle(tmp_path / 'b', [goal()])
+    path = tmp_path / 'b' / 'results.json'
+    with open(str(path)) as handle:
+        data = json.load(handle)
+    data['social'] = dict(SOCIAL, min_person_distance_m=None)
+    with open(str(path), 'w') as handle:
+        json.dump(data, handle)
+    run = ex.parse_bundle(str(tmp_path / 'b'))
+    assert run['valid']
+    assert run['path_length'] == 9.5 and run['personal_time'] == 3.2
+    assert run['intimate_time'] == 0.0 and run['path_irregularity'] == 0.4
+    assert run['min_person_distance'] is None
+
+
+def social_record(hazards, repeat, intimate, personal, **kwargs):
+    r = record(hazards, repeat, **kwargs)
+    r.update(path_length=10.0, min_person_distance=1.0, intimate_time=intimate,
+             personal_time=personal, path_irregularity=0.5)
+    return r
+
+
+def test_social_cell_stats_and_intrusion_rate():
+    records = [social_record('off', 1, 0.0, 2.0), social_record('off', 2, 1.0, 4.0),
+               social_record('off', 3, 0.0, 6.0), record('off', 4)]
+    cell = ex.cell_stats(records)[0]
+    assert cell['personal_time_n'] == 3 and cell['personal_time_mean'] == 4.0
+    assert abs(cell['personal_time_sd'] - 2.0) < 1e-9
+    assert cell['intimate_free'] == 2 and abs(cell['intimate_free_rate'] - 2 / 3) < 1e-9
+    assert cell['intimate_free_ci'] == ex.wilson(2, 3)
+    header, rows = ex.social_cell_rows([cell])
+    assert len(rows[0]) == len(header)
+
+
+def test_social_pairs_by_repeat():
+    records = []
+    for repeat in range(1, 5):
+        records.append(social_record('oracle', repeat, 0.0, 1.0))
+        records.append(social_record('off', repeat, 0.5, 3.0))
+    rows, pooled = ex.pair_stats(records, [('oracle', 'off')])
+    n, interval = rows[0]['social']['personal_time']
+    assert n == 4 and interval == (-2.0, -2.0, -2.0)
+    assert pooled[0]['social']['intimate_time'][1][0] == -0.5
+    header, table = ex.social_pair_rows(rows)
+    assert len(table) == len(ex.SOCIAL_FIELDS) and len(table[0]) == len(header)
+    # records without the metrics give no social rows
+    plain = [record('oracle', r) for r in range(1, 4)] + [record('off', r) for r in range(1, 4)]
+    rows, _ = ex.pair_stats(plain, [('oracle', 'off')])
+    assert ex.social_pair_rows(rows)[1] == []

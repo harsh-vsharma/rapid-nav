@@ -17,9 +17,13 @@ from PIL import Image, ImageDraw
 
 from rapid_nav_tools import experiments as ex
 
-HAZARD_ORDER = ('off', 'oracle_static', 'oracle', 'flow')
+HAZARD_ORDER = ('off', 'lidar_kf', 'lidar_kf_gov', 'oracle_static', 'oracle_h0', 'oracle_h1',
+                'oracle', 'flow', 'fused_const_sigma', 'fused_no_gov', 'fused')
 HAZARD_COLOURS = {'off': (90, 90, 90), 'oracle_static': (214, 140, 30), 'oracle': (30, 120, 200),
-                  'flow': (40, 160, 90)}
+                  'flow': (40, 160, 90), 'lidar_kf': (140, 90, 40), 'lidar_kf_gov': (180, 120, 60),
+                  'oracle_h0': (120, 170, 220), 'oracle_h1': (80, 140, 210),
+                  'fused': (150, 50, 150), 'fused_const_sigma': (190, 110, 190),
+                  'fused_no_gov': (110, 30, 110)}
 WIDTH = 1000
 HEIGHT = 520
 MARGIN_LEFT = 70
@@ -158,6 +162,12 @@ def build_report(directory, out):
     _, pooled_rows = ex.pair_table_rows(pooled)
     ex.write_csv(os.path.join(out, 'pairs.csv'), pair_header, pair_rows + pooled_rows)
     excl_header, excl_rows = excluded_rows(records)
+    social_header, social_rows = ex.social_cell_rows(cells)
+    social_pair_header, social_pair_rows = ex.social_pair_rows(pairs + pooled)
+    has_social = any(r.get('path_length') is not None for r in records)
+    if has_social:
+        ex.write_csv(os.path.join(out, 'social_cells.csv'), social_header, social_rows)
+        ex.write_csv(os.path.join(out, 'social_pairs.csv'), social_pair_header, social_pair_rows)
 
     valid = sum(1 for r in records if r['valid'])
     rtfs = [r['rtf'] for r in records if r.get('rtf')]
@@ -184,6 +194,15 @@ def build_report(directory, out):
               ex.markdown_table(pair_header, pair_rows) if pair_rows else 'No pairs.\n', '']
     lines += ['## Pooled over scenarios', '',
               ex.markdown_table(pair_header, pooled_rows) if pooled_rows else 'No pairs.\n', '']
+    if has_social:
+        lines += ['## Social navigation metrics per cell', '',
+                  'Path length and time over the whole run; min person distance centre to centre; '
+                  'intimate zone: body-to-body clearance below 0.45 m; personal zone: centre '
+                  'distance below 1.2 m; path irregularity: total heading change per metre.', '',
+                  ex.markdown_table(social_header, social_rows), '']
+        lines += ['## Social metrics, paired differences', '',
+                  ex.markdown_table(social_pair_header, social_pair_rows)
+                  if social_pair_rows else 'No pairs.\n', '']
     lines += ['## Excluded runs', '',
               ex.markdown_table(excl_header, excl_rows) if excl_rows else 'None.\n', '']
     lines += ['## Plots', '']
