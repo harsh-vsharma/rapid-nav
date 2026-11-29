@@ -5,7 +5,9 @@ import os
 
 from launch import LaunchContext
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.utilities import perform_substitutions
 from launch_ros.actions import Node
+from launch_ros.utilities import evaluate_parameters
 import pytest
 import yaml
 
@@ -69,29 +71,40 @@ def context_for(description, **values):
     return context
 
 
-def executables(entities):
+def executables(entities, context):
     """Return the executables of the Node actions and the file names of the included launches."""
     names = set()
     for entity in entities:
         if isinstance(entity, Node):
             names.add(entity.node_executable)
         elif isinstance(entity, IncludeLaunchDescription):
-            names.add(os.path.basename(entity.launch_description_source.location))
+            # The source keeps its path as substitutions until the launch runs.
+            location = entity.launch_description_source._LaunchDescriptionSource__location
+            names.add(os.path.basename(perform_substitutions(context, location)))
     return names
+
+
+def node_parameters(node, context):
+    """Return the evaluated parameter dictionaries of a Node action merged into one."""
+    merged = {}
+    for item in evaluate_parameters(context, node._Node__parameters):
+        if isinstance(item, dict):
+            merged.update(item)
+    return merged
 
 
 def sim_entities(**values):
     """Return the executables sim.launch.py starts for the argument values."""
     module = load_sim_launch()
-    description = module.generate_launch_description()
-    return executables(module.launch_setup(context_for(description, **values)))
+    context = context_for(module.generate_launch_description(), **values)
+    return executables(module.launch_setup(context), context)
 
 
 def navigation_entities(**values):
     """Return the executables navigation.launch.py starts for the argument values."""
     module, _ = load_navigation_launch()
-    description = module.generate_launch_description()
-    return executables(module.launch_setup(context_for(description, **values)))
+    context = context_for(module.generate_launch_description(), **values)
+    return executables(module.launch_setup(context), context)
 
 
 def test_sim_launch_declares_the_arguments():
@@ -229,12 +242,12 @@ def test_sigma_mode_reaches_the_flow_tracker_of_fused_only():
     module = load_sim_launch()
     description = module.generate_launch_description()
     for hazards, expected in (('fused', 'constant'), ('flow', None)):
-        entities = module.launch_setup(context_for(
-            description, hazards=hazards, sigma_mode='constant', headless='true'))
+        context = context_for(description, hazards=hazards, sigma_mode='constant',
+                              headless='true')
+        entities = module.launch_setup(context)
         tracker = [e for e in entities
                    if isinstance(e, Node) and e.node_executable == 'flow_tracker'][0]
-        text = repr(tracker._Node__parameters)
-        assert ('sigma_mode' in text) == (expected is not None)
+        assert node_parameters(tracker, context).get('sigma_mode') == expected
     with pytest.raises(RuntimeError):
         module.launch_setup(context_for(description, sigma_mode='fixed'))
 
@@ -250,7 +263,8 @@ def test_scenario_seed_reaches_the_obstacle_driver():
         values = {'scenario': 'crossing'}
         if given is not None:
             values['scenario_seed'] = given
-        entities = module.launch_setup(context_for(description, **values))
+        context = context_for(description, **values)
+        entities = module.launch_setup(context)
         driver = [e for e in entities
                   if isinstance(e, Node) and e.node_executable == 'obstacle_driver'][0]
-        assert "'seed': {}".format(expected) in repr(driver._Node__parameters)
+        assert node_parameters(driver, context)['seed'] == expected
