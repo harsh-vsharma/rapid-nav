@@ -57,6 +57,7 @@ from rapid_nav_tools.checks import (
 )
 from rapid_nav_tools.scenarios import (
     obstacle_topics,
+    jitter_scenario,
     SHAPES,
     track_spec,
     validate_scenario,
@@ -78,8 +79,8 @@ READY_WAIT_S = 120.0
 CLOSE_ENCOUNTER_M = 0.30
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                      reliability=ReliabilityPolicy.RELIABLE)
-CONTROLLERS = ('dwa', 'dwb', 'rpp')
-HAZARDS = ('off', 'oracle', 'oracle_static', 'flow', 'fused')
+CONTROLLERS = ('dwa', 'dwb', 'rpp', 'mppi')
+HAZARDS = ('off', 'oracle', 'oracle_static', 'flow', 'fused', 'lidar_kf', 'lidar_kf_gov')
 ROBOT_RADIUS_M = 0.25
 GOAL_XY_TOLERANCE_M = 0.25
 GOAL_YAW_TOLERANCE_RAD = 0.35
@@ -744,6 +745,12 @@ def parse_arguments(argv):
     parser.add_argument('--profile', default='native', choices=('native', 'docker'))
     parser.add_argument('--goal-timeout', type=float, default=120.0,
                         help='simulated seconds allowed per goal')
+    parser.add_argument('--scenario-seed', type=int, default=-1,
+                        help='seed of the movers jitter, the same as scenario_seed of the '
+                             'launch (below zero: the scenario as written)')
+    parser.add_argument('--label', default='',
+                        help='name of the hazard profile, recorded in the bundle and used for '
+                             'its default name instead of the hazards word')
     return parser.parse_args(argv)
 
 
@@ -751,14 +758,16 @@ def main(argv=None):
     """Run the scenario, write the bundle and print the summary; return the exit status."""
     argv_list = list(sys.argv if argv is None else argv)
     args = parse_arguments(argv_list[1:])
-    tag = '' if args.hazards == 'off' else '_' + args.hazards
+    word = args.label or args.hazards
+    tag = '' if word == 'off' else '_' + word
     out_dir = args.out or 'nav_run_{}_{}{}_{}'.format(
         args.scenario, args.controller, tag, stamp_now())
     os.makedirs(out_dir, exist_ok=True)
     write_environment(out_dir, argv_list, args.scenario, args.controller, args.profile,
                       args.goal_timeout, args.hazards)
 
-    scenario = load_scenario(args.scenario)
+    # The obstacle driver jitters with the same seed, so the validity checks use its values.
+    scenario, jitter = jitter_scenario(load_scenario(args.scenario), args.scenario_seed)
     validate_scenario(args.scenario, scenario)
     obstacles = scenario.get('obstacles') or []
     occupied, _, grid = load_map()
@@ -830,6 +839,9 @@ def main(argv=None):
         'scenario': args.scenario,
         'controller': args.controller,
         'hazards': args.hazards,
+        'label': args.label or args.hazards,
+        'scenario_seed': args.scenario_seed if args.scenario_seed >= 0 else None,
+        'jitter': jitter,
         'rtf': rtf,
         'profile': args.profile,
         'goal_timeout_s': args.goal_timeout,

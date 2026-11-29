@@ -294,3 +294,76 @@ def test_social_pairs_by_repeat():
     plain = [record('oracle', r) for r in range(1, 4)] + [record('off', r) for r in range(1, 4)]
     rows, _ = ex.pair_stats(plain, [('oracle', 'off')])
     assert ex.social_pair_rows(rows)[1] == []
+
+
+# ---------------------------------------------------------------------------------------------
+# Hazard profiles, jitter, M4 and M5
+# ---------------------------------------------------------------------------------------------
+
+REFERENCE = os.path.join(os.path.dirname(__file__), 'data', 'experiments',
+                         'expand_reference.json')
+
+
+def test_old_matrices_expand_exactly_as_before():
+    """pilot, m1, m2 and m3 give the same runs as before profiles and jitter existed."""
+    with open(REFERENCE) as handle:
+        reference = json.load(handle)
+    for name, rows in reference.items():
+        runs = ex.expand(matrix(name))
+        assert [[r['scenario'], r['controller'], r['hazards'], r['repeat'], r['rtf'],
+                 r['track_check']] for r in runs] == rows
+        assert all(r['options'] == [] and r['scenario_seed'] is None
+                   and r['launch_hazards'] == r['hazards'] for r in runs)
+
+
+def test_old_matrices_tsv_keeps_its_first_columns(capsys):
+    assert ex.main(['expand', os.path.join(CONFIG, 'pilot.yaml')]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 4
+    for line in lines:
+        fields = line.split('\t')
+        assert len(fields) == 8 and fields[6] == fields[2] and fields[7] == ''
+
+
+def test_profiles_map_to_launch_values_and_switches():
+    assert ex.hazard_profile('fused') == ('fused', [])
+    assert ex.hazard_profile('fused_const_sigma') == ('fused', ['--sigma-mode', 'constant'])
+    assert ex.hazard_profile('fused_no_gov') == ('fused', ['--no-governor'])
+    assert ex.hazard_profile('oracle_h0') == ('oracle', ['--horizon', '0.0'])
+    assert ex.hazard_profile('oracle_h1') == ('oracle', ['--horizon', '1.0'])
+    assert ex.hazard_profile('lidar_kf_gov') == ('lidar_kf_gov', [])
+    run = {'hazards': 'fused_no_gov', 'scenario_seed': None}
+    assert ex.smoke_options(run, {}) == ['--label', 'fused_no_gov', '--no-governor']
+
+
+def test_jitter_seed_is_deterministic_and_shared_by_the_cells_of_a_repeat():
+    assert ex.jitter_seed(11, 'crossing', 3) == ex.jitter_seed(11, 'crossing', 3)
+    assert ex.jitter_seed(11, 'crossing', 3) != ex.jitter_seed(11, 'crossing', 4)
+    assert ex.jitter_seed(11, 'crossing', 3) != ex.jitter_seed(12, 'crossing', 3)
+    runs = ex.expand(matrix('m4'))
+    seeds = {}
+    for r in runs:
+        seeds.setdefault((r['scenario'], r['repeat']), set()).add(r['scenario_seed'])
+        assert '--scenario-seed' in r['options']
+        assert r['options'][r['options'].index('--scenario-seed') + 1] == str(r['scenario_seed'])
+    assert all(len(s) == 1 for s in seeds.values())
+    assert len({next(iter(s)) for s in seeds.values()}) == len(seeds)
+    assert ex.expand(matrix('m4')) == runs
+
+
+def test_m4_and_m5():
+    m4, m5 = matrix('m4'), matrix('m5')
+    assert len(ex.expand(m4)) == 3 * 3 * 6 * 10
+    assert len(ex.expand(m5)) == 2 * 2 * 7 * 10
+    for m, seed in ((m4, 11), (m5, 13)):
+        assert m['rtf'] == 1.0 and m['seed'] == seed and m['jitter']
+        assert (m['flow_backend'], m['flow_device']) == ('frame_route', 'cuda')
+        for r in ex.expand(m):
+            assert r['options'][-4:] == ['--flow-backend', 'frame_route', '--flow-device', 'cuda']
+    assert m4['controllers'] == ['dwb', 'rpp', 'mppi']
+    assert m4['hazards'] == ['off', 'lidar_kf', 'oracle_static', 'oracle', 'flow', 'fused']
+    assert m5['hazards'] == ['fused', 'fused_const_sigma', 'fused_no_gov', 'lidar_kf_gov',
+                             'oracle', 'oracle_h0', 'oracle_h1']
+    const = [r for r in ex.expand(m5) if r['hazards'] == 'fused_const_sigma'][0]
+    assert const['launch_hazards'] == 'fused'
+    assert const['options'][:4] == ['--label', 'fused_const_sigma', '--sigma-mode', 'constant']

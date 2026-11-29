@@ -67,6 +67,12 @@ def generate_launch_description():
                         '(empty: none).',
         ),
         DeclareLaunchArgument(
+            'scenario_seed',
+            default_value='-1',
+            description="Seed of the jitter of the scenario's movers (speeds, trigger distances); "
+                        'below zero: the scenario as written.',
+        ),
+        DeclareLaunchArgument(
             'rtf',
             default_value='1.0',
             description='Target real-time factor of the simulation (1.0: the world as it is; '
@@ -222,7 +228,10 @@ def launch_setup(context):
     if scenario:
         nodes.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(share, 'launch', 'scenario.launch.py')),
-            launch_arguments=[('scenario', scenario), ('hazards', hazards)],
+            launch_arguments=[
+                ('scenario', scenario), ('hazards', hazards),
+                ('scenario_seed', LaunchConfiguration('scenario_seed').perform(context).strip()),
+            ],
         ))
 
     if odom_tf == 'ekf':

@@ -17,7 +17,7 @@ SIM_LAUNCH = os.path.join(PACKAGE, 'launch', 'sim.launch.py')
 EXPECTED_ARGUMENTS = {
     'world', 'headless', 'rviz', 'odom_tf', 'x', 'y', 'yaw', 'planning',
     'navigation', 'controller', 'scenario', 'rtf', 'hazards', 'perception', 'flow_backend',
-    'flow_device', 'governor', 'hazard_horizon', 'sigma_mode',
+    'flow_device', 'governor', 'hazard_horizon', 'sigma_mode', 'scenario_seed',
 }
 
 
@@ -237,3 +237,20 @@ def test_sigma_mode_reaches_the_flow_tracker_of_fused_only():
         assert ('sigma_mode' in text) == (expected is not None)
     with pytest.raises(RuntimeError):
         module.launch_setup(context_for(description, sigma_mode='fixed'))
+
+
+def test_scenario_seed_reaches_the_obstacle_driver():
+    """The scenario_seed reaches obstacle_driver's seed; the default -1 means no jitter."""
+    spec = importlib.util.spec_from_file_location(
+        'scenario_launch', os.path.join(PACKAGE, 'launch', 'scenario.launch.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    description = module.generate_launch_description()
+    for given, expected in ((None, -1), ('123', 123)):
+        values = {'scenario': 'crossing'}
+        if given is not None:
+            values['scenario_seed'] = given
+        entities = module.launch_setup(context_for(description, **values))
+        driver = [e for e in entities
+                  if isinstance(e, Node) and e.node_executable == 'obstacle_driver'][0]
+        assert "'seed': {}".format(expected) in repr(driver._Node__parameters)

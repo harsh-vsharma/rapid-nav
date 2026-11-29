@@ -26,6 +26,12 @@ def generate_launch_description():
                         "scenario (true or zero velocities); 'off', 'flow', 'fused', 'lidar_kf' "
                         "and 'lidar_kf_gov' start nothing.",
         ),
+        DeclareLaunchArgument(
+            'scenario_seed',
+            default_value='-1',
+            description="Seed of the jitter of the movers' speeds and trigger distances "
+                        '(below zero: the scenario as written).',
+        ),
         OpaqueFunction(function=launch_setup),
     ])
 
@@ -57,6 +63,7 @@ def launch_setup(context):
         raise RuntimeError(
             "hazards must be 'off', 'oracle', 'oracle_static', 'flow', 'fused', 'lidar_kf' or "
             "'lidar_kf_gov', got '{}'".format(hazards))
+    seed = int(LaunchConfiguration('scenario_seed').perform(context).strip() or '-1')
     oracle = []
     if hazards in ('oracle', 'oracle_static'):
         oracle = [Node(
@@ -82,6 +89,6 @@ def launch_setup(context):
             executable='obstacle_driver',
             name='obstacle_driver',
             output='screen',
-            parameters=[{'scenario': name, 'use_sim_time': True}],
+            parameters=[{'scenario': name, 'use_sim_time': True, 'seed': seed}],
         ),
     ]

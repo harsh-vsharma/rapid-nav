@@ -8,6 +8,7 @@ need no simulation.
 """
 
 import csv
+import hashlib
 import itertools
 import json
 import math
@@ -60,6 +61,19 @@ SOCIAL_FIELDS = (
 # Matrices
 # ---------------------------------------------------------------------------------------------
 
+# A hazards word of a matrix is a launch value of sim.launch.py, or a profile: a launch value plus
+# the switches of an ablation. Each maps to (hazards launch value, extra nav-smoke options).
+HAZARD_PROFILES = {
+    'fused_const_sigma': ('fused', ['--sigma-mode', 'constant']),
+    'fused_no_gov': ('fused', ['--no-governor']),
+    'oracle_h0': ('oracle', ['--horizon', '0.0']),
+    'oracle_h1': ('oracle', ['--horizon', '1.0']),
+    'lidar_kf_gov': ('lidar_kf_gov', []),
+}
+FLOW_BACKEND_DEFAULT = 'raft_small'
+FLOW_DEVICE_DEFAULT = 'auto'
+
+
 def _word(value):
     """Return a matrix entry as text; YAML 1.1 reads an unquoted off/on as False/True."""
     if value is True:
@@ -87,6 +101,9 @@ def load_matrix(path):
         'repeats': int(raw['repeats']),
         'seed': int(raw.get('seed', 7)),
         'track_check': bool(raw.get('track_check', False)),
+        'flow_backend': str(raw.get('flow_backend', FLOW_BACKEND_DEFAULT)),
+        'flow_device': str(raw.get('flow_device', FLOW_DEVICE_DEFAULT)),
+        'jitter': bool(raw.get('jitter', False)),
     }
     if matrix['repeats'] < 1:
         raise ValueError('{}: repeats must be at least 1'.format(path))
@@ -96,12 +113,51 @@ def load_matrix(path):
     return matrix
 
 
+def hazard_profile(word):
+    """Return (hazards launch value, extra nav-smoke options) of a matrix's hazards word."""
+    base, options = HAZARD_PROFILES.get(word, (word, []))
+    return base, list(options)
+
+
+def jitter_seed(matrix_seed, scenario, repeat):
+    """
+    Return the scenario seed of a jittered run: a hash of (matrix seed, scenario, repeat).
+
+    Every controller and hazards cell of one repeat gets the same seed, so they see the same
+    jittered scenario and the paired comparisons stay paired; repeats differ.
+    """
+    text = '{}|{}|{}'.format(int(matrix_seed), scenario, int(repeat))
+    return int(hashlib.sha256(text.encode('utf-8')).hexdigest()[:8], 16) % (2 ** 31)
+
+
+def smoke_options(run, matrix):
+    """
+    Return the nav-smoke options of a run beyond scenario, controller, hazards and rtf.
+
+    A profile adds --label (the bundle's name) and its switches; a jittered matrix adds
+    --scenario-seed; a matrix with a flow backend or device other than the defaults adds those.
+    A plain run of an old matrix gets none, so its command is the same as before.
+    """
+    _, options = hazard_profile(run['hazards'])
+    if run['hazards'] in HAZARD_PROFILES and options:
+        options = ['--label', run['hazards']] + options
+    if run.get('scenario_seed') is not None:
+        options += ['--scenario-seed', str(run['scenario_seed'])]
+    if matrix.get('flow_backend', FLOW_BACKEND_DEFAULT) != FLOW_BACKEND_DEFAULT:
+        options += ['--flow-backend', matrix['flow_backend']]
+    if matrix.get('flow_device', FLOW_DEVICE_DEFAULT) != FLOW_DEVICE_DEFAULT:
+        options += ['--flow-device', matrix['flow_device']]
+    return options
+
+
 def expand(matrix):
     """
     Return the ordered runs: repeats outer, the cells shuffled with the seed inside each repeat.
 
     One random generator, seeded once, shuffles the cells repeat by repeat, so a matrix with more
-    repeats starts with the same order as one with fewer.
+    repeats starts with the same order as one with fewer. Each run also carries its launch
+    hazards value ('launch_hazards'), its scenario seed (None without jitter) and its nav-smoke
+    options ('options').
     """
     cells = list(itertools.product(matrix['scenarios'], matrix['controllers'], matrix['hazards']))
     rng = random.Random(matrix['seed'])
@@ -110,11 +166,16 @@ def expand(matrix):
         order = list(cells)
         rng.shuffle(order)
         for scenario, controller, hazards in order:
-            runs.append({
+            run = {
                 'scenario': scenario, 'controller': controller, 'hazards': hazards,
                 'repeat': repeat, 'rtf': matrix['rtf'],
                 'track_check': bool(matrix['track_check'] and hazards == 'flow'),
-            })
+                'launch_hazards': hazard_profile(hazards)[0],
+                'scenario_seed': (jitter_seed(matrix['seed'], scenario, repeat)
+                                  if matrix.get('jitter') else None),
+            }
+            run['options'] = smoke_options(run, matrix)
+            runs.append(run)
     return runs
 
 
@@ -596,10 +657,17 @@ def write_csv(path, header, rows):
 # ---------------------------------------------------------------------------------------------
 
 def _runs_to_tsv(runs):
-    """Print runs as tab-separated lines: scenario controller hazards repeat rtf track_check."""
+    """
+    Print runs as tab-separated lines.
+
+    Columns: scenario controller hazards repeat rtf track_check launch_hazards options (the
+    nav-smoke options joined by spaces; empty for a plain run).
+    """
     for run in runs:
         print('\t'.join([run['scenario'], run['controller'], run['hazards'], str(run['repeat']),
-                         repr(run['rtf']), '1' if run['track_check'] else '0']))
+                         repr(run['rtf']), '1' if run['track_check'] else '0',
+                         run.get('launch_hazards', run['hazards']),
+                         ' '.join(run.get('options', []))]))
 
 
 def main(argv=None):

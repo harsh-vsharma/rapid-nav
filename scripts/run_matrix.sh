@@ -53,8 +53,9 @@ retries=0
 # One attempt of one run. Sets: exit_code, wall_s, bundle (name inside $dir, may be empty).
 attempt() {
     local scenario="$1" controller="$2" hazards="$3" rtf="$4" track="$5" n="$6"
+    local launch_hazards="$7" options="$8"
     local tag="" prefix cname log start limit pid rc waited
-    local -a cmd
+    local -a cmd extra
     if [ "$track" = "1" ]; then
         if [ "$controller" != "dwb" ]; then
             echo "track_check runs use dwb, not $controller" >&2
@@ -64,7 +65,11 @@ attempt() {
         cmd=(scripts/dev.sh track-smoke "$scenario" --rtf "$rtf")
         prefix="track_check_${scenario}_"
     else
-        cmd=(scripts/dev.sh nav-smoke "$scenario" "$controller" "$hazards" --rtf "$rtf")
+        # A hazard profile runs its launch value with its switches (options, with --label naming
+        # the bundle after the profile); a plain run of an old matrix has no options.
+        read -r -a extra <<< "$options"
+        cmd=(scripts/dev.sh nav-smoke "$scenario" "$controller" "$launch_hazards" --rtf "$rtf"
+             ${extra[@]+"${extra[@]}"})
         [ "$hazards" = "off" ] || tag="_$hazards"
         prefix="nav_run_${scenario}_${controller}${tag}_"
     fi
@@ -104,7 +109,8 @@ attempt() {
 }
 
 done_runs=0
-while IFS=$'\t' read -r scenario controller hazards repeat rtf track <&3; do
+while IFS=$'\t' read -r scenario controller hazards repeat rtf track launch_hazards options <&3; do
+    [ -n "$launch_hazards" ] || launch_hazards="$hazards"
     if [ "$interrupted" -eq 1 ] || [ -f "$dir/STOP" ]; then
         echo "stopped before $scenario $controller $hazards repeat $repeat"
         break
@@ -116,7 +122,8 @@ while IFS=$'\t' read -r scenario controller hazards repeat rtf track <&3; do
     fi
     for n in 1 2; do
         echo "$(date +%H:%M:%S) run $scenario $controller $hazards repeat $repeat (attempt $n)"
-        attempt "$scenario" "$controller" "$hazards" "$rtf" "$track" "$n"
+        attempt "$scenario" "$controller" "$hazards" "$rtf" "$track" "$n" "$launch_hazards" \
+            "$options"
         valid=""
         if [ -n "$bundle" ]; then
             valid="$(helper valid "$dir/$bundle" 2> /dev/null || echo 0)"
