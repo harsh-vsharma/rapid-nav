@@ -12,6 +12,7 @@ from launch_ros.actions import Node
 
 ODOM_TF_MODES = ('ekf', 'wheel')
 CONTROLLERS = ('dwa', 'dwb', 'rpp')
+HAZARDS = ('off', 'oracle', 'oracle_static', 'flow', 'fused', 'lidar_kf', 'lidar_kf_gov')
 
 
 def generate_launch_description():
@@ -76,8 +77,10 @@ def generate_launch_description():
             default_value='off',
             description="Hazard layer in the costmaps: 'off', 'oracle' (true obstacle "
                         "velocities), 'oracle_static' (positions only; the ablation), 'flow' "
-                        "(camera tracks) or 'fused' (lidar and camera tracks in one filter, with "
-                        'uncertainty, and the speed governor).',
+                        "(camera tracks), 'fused' (lidar and camera tracks in one filter, with "
+                        "uncertainty, and the speed governor), 'lidar_kf' (the same filter on "
+                        "the lidar alone, no camera, no governor) or 'lidar_kf_gov' (lidar_kf "
+                        'with the governor).',
         ),
         DeclareLaunchArgument(
             'governor',
@@ -154,10 +157,10 @@ def launch_setup(context):
             'navigation:=true already starts the planning stack; do not pass planning:=true too'
         )
     hazards = LaunchConfiguration('hazards').perform(context).strip().lower()
-    if hazards not in ('off', 'oracle', 'oracle_static', 'flow', 'fused'):
+    if hazards not in HAZARDS:
         raise RuntimeError(
-            "hazards must be 'off', 'oracle', 'oracle_static', 'flow' or 'fused', got '{}'".format(
-                hazards)
+            "hazards must be 'off', 'oracle', 'oracle_static', 'flow', 'fused', 'lidar_kf' or "
+            "'lidar_kf_gov', got '{}'".format(hazards)
         )
     governor = LaunchConfiguration('governor').perform(context).strip().lower()
     if governor not in ('true', 'false'):
@@ -247,7 +250,9 @@ def launch_setup(context):
             output='screen',
             parameters=[tracker_parameters],
         ))
-    if fused:
+    if fused or hazards in ('lidar_kf', 'lidar_kf_gov'):
+        # The lidar-only source is the fusion node without camera tracks: tracks are born from
+        # lidar clusters in both cases, so only the camera updates are missing.
         nodes.append(Node(
             package='rapid_nav_perception',
             executable='fusion_node',

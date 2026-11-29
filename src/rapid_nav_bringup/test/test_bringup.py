@@ -3,7 +3,10 @@
 import importlib.util
 import os
 
-from launch.actions import DeclareLaunchArgument
+from launch import LaunchContext
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch_ros.actions import Node
+import pytest
 import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,12 +50,53 @@ def test_ekf_fusion_masks_are_fifteen_elements():
     assert parameters['imu0_remove_gravitational_acceleration'] is True
 
 
-def test_sim_launch_declares_the_arguments():
-    """sim.launch.py declares the arguments of the simulation."""
+def load_sim_launch():
+    """Import sim.launch.py of this package."""
     spec = importlib.util.spec_from_file_location('sim_launch', SIM_LAUNCH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def context_for(description, **values):
+    """Return a launch context with every declared argument at its default, then the values."""
+    context = LaunchContext()
+    for entity in description.entities:
+        if isinstance(entity, DeclareLaunchArgument):
+            context.launch_configurations[entity.name] = ''.join(
+                part.perform(context) for part in entity.default_value)
+    context.launch_configurations.update({key: str(value) for key, value in values.items()})
+    return context
+
+
+def executables(entities):
+    """Return the executables of the Node actions and the file names of the included launches."""
+    names = set()
+    for entity in entities:
+        if isinstance(entity, Node):
+            names.add(entity.node_executable)
+        elif isinstance(entity, IncludeLaunchDescription):
+            names.add(os.path.basename(entity.launch_description_source.location))
+    return names
+
+
+def sim_entities(**values):
+    """Return the executables sim.launch.py starts for the argument values."""
+    module = load_sim_launch()
     description = module.generate_launch_description()
+    return executables(module.launch_setup(context_for(description, **values)))
+
+
+def navigation_entities(**values):
+    """Return the executables navigation.launch.py starts for the argument values."""
+    module, _ = load_navigation_launch()
+    description = module.generate_launch_description()
+    return executables(module.launch_setup(context_for(description, **values)))
+
+
+def test_sim_launch_declares_the_arguments():
+    """sim.launch.py declares the arguments of the simulation."""
+    description = load_sim_launch().generate_launch_description()
     declared = {entity.name for entity in description.entities
                 if isinstance(entity, DeclareLaunchArgument)}
     assert declared == EXPECTED_ARGUMENTS
@@ -116,3 +160,37 @@ def test_hazards_rejects_other_values():
         assert 'hazards' in str(error)
     else:
         raise AssertionError('expected RuntimeError')
+
+
+@pytest.mark.parametrize('hazards', ['lidar_kf', 'lidar_kf_gov'])
+def test_lidar_kf_starts_the_fusion_node_without_the_camera(hazards):
+    """With lidar_kf the fusion node runs alone: no flow node (perception) and no flow tracker."""
+    started = sim_entities(hazards=hazards, navigation='true', headless='true')
+    assert 'fusion_node' in started
+    assert 'flow_tracker' not in started
+    assert 'perception.launch.py' not in started
+    assert 'navigation.launch.py' in started
+
+
+def test_fused_still_starts_the_camera_chain():
+    """The fused source keeps the flow node, the tracker and the fusion node."""
+    started = sim_entities(hazards='fused', headless='true')
+    assert {'fusion_node', 'flow_tracker', 'perception.launch.py'} <= started
+
+
+def test_governor_only_for_fused_and_lidar_kf_gov():
+    """The speed governor runs with fused (unless switched off) and lidar_kf_gov, not lidar_kf."""
+    assert 'ttc_governor' not in navigation_entities(hazards='lidar_kf')
+    assert 'ttc_governor' not in navigation_entities(hazards='lidar_kf', governor='true')
+    assert 'ttc_governor' in navigation_entities(hazards='lidar_kf_gov')
+    assert 'ttc_governor' in navigation_entities(hazards='fused')
+    assert 'ttc_governor' not in navigation_entities(hazards='fused', governor='false')
+    assert 'ttc_governor' not in navigation_entities(hazards='oracle')
+
+
+def test_lidar_kf_adds_the_hazard_layer():
+    """The lidar-only sources feed the same hazard layer."""
+    for mode in ('lidar_kf', 'lidar_kf_gov', 'fused'):
+        data = written_config(mode)
+        loc = data['local_costmap']['local_costmap']['ros__parameters']
+        assert loc['plugins'] == ['obstacle_layer', 'inflation_layer', 'hazard_layer']

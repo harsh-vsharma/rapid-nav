@@ -363,6 +363,11 @@ real-time factor in `environment.txt`, `results.json` and `summary.md`.
 instead of the fixed band for such tracks; a time-to-collision governor also limits the speed (`governor:=false`
 turns it off). Tracks without sigmas get exactly the S7 band below. See [hybrid.md](hybrid.md).
 
+**The lidar-only source.** With `hazards:=lidar_kf` the fusion node runs without the camera chain (no flow node, no
+`flow_tracker`): the same Kalman filter, χ² gate and lidar noise, so every velocity comes from the filter alone. It feeds
+the same hazard layer and starts no governor, so `fused` minus `lidar_kf` is what the camera adds. `hazards:=lidar_kf_gov`
+is the same source with the time-to-collision governor.
+
 **Prediction and cost.** For each obstacle the layer paints disks at its predicted centres `p + v (age + t)` for
 `t = 0, 0.25, ... 2.0 s` (`horizon_s`, `time_step_s`), where `age` is the age of the message. The radius is the
 obstacle's radius + the robot radius (0.25 m) + a margin of 0.05 m, because the controllers test the robot's centre

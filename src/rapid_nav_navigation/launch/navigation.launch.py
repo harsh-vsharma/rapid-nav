@@ -13,7 +13,8 @@ import yaml
 
 BUILT_IN_MAPS = ('arena', 'maze')
 CONTROLLERS = ('dwa', 'dwb', 'rpp')
-HAZARDS = ('off', 'oracle', 'oracle_static', 'flow', 'fused')
+HAZARDS = ('off', 'oracle', 'oracle_static', 'flow', 'fused', 'lidar_kf', 'lidar_kf_gov')
+HAZARDS_TEXT = "'off', 'oracle', 'oracle_static', 'flow', 'fused', 'lidar_kf' or 'lidar_kf_gov'"
 
 
 def generate_launch_description():
@@ -25,10 +26,11 @@ def generate_launch_description():
                               description="'dwa' (ours), 'dwb' (Nav2's DWB) or 'rpp' "
                                           "(Regulated Pure Pursuit)."),
         DeclareLaunchArgument('hazards', default_value='off',
-                              description="'off', 'oracle', 'oracle_static', 'flow' or "
-                                          "'fused': the hazard layer in both costmaps (the "
-                                          'source is started by the simulation launch); '
-                                          "'fused' also starts the speed governor."),
+                              description="'off', 'oracle', 'oracle_static', 'flow', "
+                                          "'fused', 'lidar_kf' or 'lidar_kf_gov': the hazard "
+                                          'layer in both costmaps (the source is started by '
+                                          "the simulation launch); 'fused' and 'lidar_kf_gov' "
+                                          'also start the speed governor.'),
         DeclareLaunchArgument('governor', default_value='true',
                               description="With hazards 'fused': start the time-to-collision "
                                           "speed governor ('true') or not ('false', the "
@@ -68,14 +70,12 @@ def navigation_config(config_path, controller, use_sim_time, bt_xml, hazards='of
     The controller server runs one controller, named FollowPath, so the chosen controller's block
     is copied there. The clock is set on every node, because the costmaps run in nodes of their own
     that the launch's use_sim_time does not reach. The BT navigator gets the installed tree.
-    With hazards 'oracle', 'oracle_static', 'flow' or 'fused' the hazard layer joins both costmaps
-    after the inflation layer; with 'off' its parameter blocks are removed, so the parameters are
-    exactly those of a stack without the layer.
+    With any hazard source the hazard layer joins both costmaps after the inflation layer; with
+    'off' its parameter blocks are removed, so the parameters are exactly those of a stack without
+    the layer.
     """
     if hazards not in HAZARDS:
-        raise RuntimeError(
-            "hazards must be 'off', 'oracle', 'oracle_static', 'flow' or 'fused', got '{}'".format(
-                hazards))
+        raise RuntimeError('hazards must be {}, got {!r}'.format(HAZARDS_TEXT, hazards))
     with open(config_path, encoding='utf-8') as handle:
         data = yaml.safe_load(handle)
     controller_params = data['controller_server']['ros__parameters']
@@ -104,9 +104,7 @@ def launch_setup(context):
         raise RuntimeError("controller must be 'dwa', 'dwb' or 'rpp', got '{}'".format(controller))
     hazards = LaunchConfiguration('hazards').perform(context).strip().lower()
     if hazards not in HAZARDS:
-        raise RuntimeError(
-            "hazards must be 'off', 'oracle', 'oracle_static', 'flow' or 'fused', got '{}'".format(
-                hazards))
+        raise RuntimeError('hazards must be {}, got {!r}'.format(HAZARDS_TEXT, hazards))
     governor = LaunchConfiguration('governor').perform(context).strip().lower()
     if governor not in ('true', 'false'):
         raise RuntimeError("governor must be 'true' or 'false', got '{}'".format(governor))
@@ -122,7 +120,9 @@ def launch_setup(context):
     managed = ['map_server', 'amcl', 'planner_server', 'controller_server', 'behavior_server',
                'bt_navigator']
     extra = []
-    if hazards == 'fused' and governor == 'true':
+    # The governor runs with 'fused' unless governor is false (its ablation) and always with
+    # 'lidar_kf_gov'; 'lidar_kf' is the hazard layer alone.
+    if (hazards == 'fused' and governor == 'true') or hazards == 'lidar_kf_gov':
         # Reactive layer on top of the plan: a speed limit from the time to collision.
         extra.append(Node(
             package='rapid_nav_navigation',
