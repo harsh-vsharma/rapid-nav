@@ -113,10 +113,10 @@ def load_navigation_launch():
     return module, os.path.join(share, 'config', 'navigation.yaml')
 
 
-def written_config(hazards):
+def written_config(hazards, controller='dwa'):
     """Return the YAML navigation_config writes for a hazards value."""
     module, config = load_navigation_launch()
-    path = module.navigation_config(config, 'dwa', True, 'tree.xml', hazards)
+    path = module.navigation_config(config, controller, True, 'tree.xml', hazards)
     try:
         with open(path, encoding='utf-8') as handle:
             return yaml.safe_load(handle)
@@ -194,3 +194,19 @@ def test_lidar_kf_adds_the_hazard_layer():
         data = written_config(mode)
         loc = data['local_costmap']['local_costmap']['ros__parameters']
         assert loc['plugins'] == ['obstacle_layer', 'inflation_layer', 'hazard_layer']
+
+
+def test_mppi_is_the_follow_path_controller():
+    """The mppi controller copies Nav2's MPPI block to FollowPath and drops the others."""
+    params = written_config('off', 'mppi')['controller_server']['ros__parameters']
+    follow = params['FollowPath']
+    assert follow['plugin'] == 'nav2_mppi_controller::MPPIController'
+    assert follow['motion_model'] == 'DiffDrive'
+    assert follow['CostCritic']['consider_footprint'] is False
+    assert set(follow['critics']) == {
+        'ConstraintCritic', 'CostCritic', 'GoalCritic', 'GoalAngleCritic', 'PathAlignCritic',
+        'PathFollowCritic', 'PathAngleCritic', 'PreferForwardCritic'}
+    assert not [key for key in params if key.startswith('FollowPath_')]
+    dwb = written_config('off', 'dwb')['controller_server']['ros__parameters']['FollowPath']
+    assert (follow['vx_max'], follow['wz_max']) == (dwb['max_vel_x'], dwb['max_vel_theta'])
+    assert follow['vx_min'] == dwb['min_vel_x']

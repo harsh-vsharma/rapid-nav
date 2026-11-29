@@ -12,7 +12,7 @@ from launch_ros.actions import Node
 import yaml
 
 BUILT_IN_MAPS = ('arena', 'maze')
-CONTROLLERS = ('dwa', 'dwb', 'rpp')
+CONTROLLERS = ('dwa', 'dwb', 'rpp', 'mppi')
 HAZARDS = ('off', 'oracle', 'oracle_static', 'flow', 'fused', 'lidar_kf', 'lidar_kf_gov')
 HAZARDS_TEXT = "'off', 'oracle', 'oracle_static', 'flow', 'fused', 'lidar_kf' or 'lidar_kf_gov'"
 
@@ -23,8 +23,8 @@ def generate_launch_description():
         DeclareLaunchArgument('map', default_value='arena',
                               description="'arena', 'maze' or the path of a map YAML."),
         DeclareLaunchArgument('controller', default_value='dwa',
-                              description="'dwa' (ours), 'dwb' (Nav2's DWB) or 'rpp' "
-                                          "(Regulated Pure Pursuit)."),
+                              description="'dwa' (ours), 'dwb' (Nav2's DWB), 'rpp' "
+                                          "(Regulated Pure Pursuit) or 'mppi' (Nav2's MPPI)."),
         DeclareLaunchArgument('hazards', default_value='off',
                               description="'off', 'oracle', 'oracle_static', 'flow', "
                                           "'fused', 'lidar_kf' or 'lidar_kf_gov': the hazard "
@@ -80,7 +80,7 @@ def navigation_config(config_path, controller, use_sim_time, bt_xml, hazards='of
         data = yaml.safe_load(handle)
     controller_params = data['controller_server']['ros__parameters']
     controller_params['FollowPath'] = dict(controller_params['FollowPath_' + controller])
-    for name in ('dwa', 'dwb', 'rpp'):
+    for name in CONTROLLERS:
         controller_params.pop('FollowPath_' + name, None)
     data['bt_navigator']['ros__parameters']['default_nav_to_pose_bt_xml'] = bt_xml
     for costmap in ('global_costmap', 'local_costmap'):
@@ -101,7 +101,8 @@ def launch_setup(context):
     share = get_package_share_directory('rapid_nav_navigation')
     controller = LaunchConfiguration('controller').perform(context).strip().lower()
     if controller not in CONTROLLERS:
-        raise RuntimeError("controller must be 'dwa', 'dwb' or 'rpp', got '{}'".format(controller))
+        raise RuntimeError(
+            "controller must be 'dwa', 'dwb', 'rpp' or 'mppi', got '{}'".format(controller))
     hazards = LaunchConfiguration('hazards').perform(context).strip().lower()
     if hazards not in HAZARDS:
         raise RuntimeError('hazards must be {}, got {!r}'.format(HAZARDS_TEXT, hazards))

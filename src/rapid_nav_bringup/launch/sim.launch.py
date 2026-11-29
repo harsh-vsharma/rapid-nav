@@ -11,7 +11,7 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 ODOM_TF_MODES = ('ekf', 'wheel')
-CONTROLLERS = ('dwa', 'dwb', 'rpp')
+CONTROLLERS = ('dwa', 'dwb', 'rpp', 'mppi')
 HAZARDS = ('off', 'oracle', 'oracle_static', 'flow', 'fused', 'lidar_kf', 'lidar_kf_gov')
 
 
@@ -57,7 +57,8 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'controller',
             default_value='dwa',
-            description="Controller of the navigation stack: 'dwa' (ours), 'dwb' or 'rpp'.",
+            description="Controller of the navigation stack: 'dwa' (ours), 'dwb', 'rpp' or "
+                        "'mppi'.",
         ),
         DeclareLaunchArgument(
             'scenario',
@@ -167,7 +168,7 @@ def launch_setup(context):
         raise RuntimeError("governor must be 'true' or 'false', got '{}'".format(governor))
     if controller not in CONTROLLERS:
         raise RuntimeError(
-            "controller must be 'dwa', 'dwb' or 'rpp', got '{}'".format(controller)
+            "controller must be 'dwa', 'dwb', 'rpp' or 'mppi', got '{}'".format(controller)
         )
     if navigation:
         navigation_launch = os.path.join(

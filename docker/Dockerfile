@@ -45,6 +45,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-${ROS_DISTRO}-dwb-critics \
         ros-${ROS_DISTRO}-dwb-plugins \
         ros-${ROS_DISTRO}-nav2-regulated-pure-pursuit-controller \
+        ros-${ROS_DISTRO}-nav2-mppi-controller \
         ros-${ROS_DISTRO}-nav2-bt-navigator \
         ros-${ROS_DISTRO}-nav2-behavior-tree \
         ros-${ROS_DISTRO}-nav2-behaviors \
