@@ -4,8 +4,9 @@ Fused obstacle tracks: lidar clusters and camera tracks in one Kalman filter per
 Subscribes to /scan (points moved to the map frame with TF at the scan stamp), to the static map
 (/map, transient local) and to the camera tracks (/obstacles/flow, from flow_tracker with
 uncertainty on). Each measurement updates the filter at its own stamp (fusion.py). The confirmed
-tracks are published at a fixed rate on /obstacles/tracked with source 'fused', predicted to the
-time of the message, with their position and velocity sigmas.
+tracks are published at a fixed rate on /obstacles/tracked with the source given by the
+parameter `source` ('fused' by default; 'lidar_kf' when the node runs without camera tracks),
+predicted to the time of the message, with their position and velocity sigmas.
 """
 
 import sys
@@ -47,6 +48,7 @@ class FusionNode(Node):
         self.declare_parameter('target_frame', 'map')
         self.declare_parameter('topic', '/obstacles/tracked')
         self.declare_parameter('flow_topic', '/obstacles/flow')
+        self.declare_parameter('source', 'fused')
         self.p = {name: self.get_parameter(name).value for name in self.DEFAULTS}
         self.target = self.get_parameter('target_frame').value
         self.fusion = fusion.Fusion(self.p['q'], self.p['lidar_sigma'], self.p['gate'],
@@ -130,7 +132,7 @@ class FusionNode(Node):
         out = TrackedObstacleArray()
         out.header.stamp = now.to_msg()
         out.header.frame_id = self.target
-        out.source = 'fused'
+        out.source = str(self.get_parameter('source').value)
         for tr in self.fusion.confirmed(now.nanoseconds * 1e-9):
             o = TrackedObstacle()
             o.id = tr['id']
