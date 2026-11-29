@@ -288,7 +288,7 @@ def launch_setup(context):
             executable='fusion_node',
             name='fusion_node',
             output='screen',
-            parameters=[{'use_sim_time': True}],
+            parameters=[{'use_sim_time': True, 'source': 'fused' if fused else 'lidar_kf'}],
         ))
 
     rviz_config = os.path.join(share, 'rviz', 'sim.rviz')
