@@ -175,8 +175,11 @@ Weights: the SEA-RAFT checkpoint is downloaded from HuggingFace (`huggingface.co
 checked against its SHA-256 and kept in `$RAPID_NAV_WEIGHTS/searaft/` (default `~/.cache/rapid_nav`). The default
 `Tartan-C-T-TSKH432x960-S` was fine-tuned on Things, Sintel, KITTI and HD1K; `Tartan-C-T432x960-S` never saw Sintel.
 The FlowNetS checkpoint (`flownets_EPE1.951.pth.tar`, 155 MB, too large for the repository) comes from
-[ClementPinard/FlowNetPytorch](https://github.com/ClementPinard/FlowNetPytorch) (pretrained models, FlowNetS);
-put it in `$RAPID_NAV_WEIGHTS/flownets/` or point `flownet_weights` at it. Without it the node stops at startup
+[ClementPinard/FlowNetPytorch](https://github.com/ClementPinard/FlowNetPytorch). The Google Drive folder linked in
+its README is no longer available; the same file is in that repository's Git LFS store
+(`https://media.githubusercontent.com/media/ClementPinard/FlowNetPytorch/master/weights/flownets_EPE1.951.pth`,
+154,706,509 bytes, SHA-256 `d98505dc749c35f0d4b4ce0536b4f64797ec22ea194a5f743af97dc3f778447d`). Save it as
+`flownets_EPE1.951.pth.tar` in `$RAPID_NAV_WEIGHTS/flownets/` or point `flownet_weights` at it. Without it the node stops at startup
 with a message that says where it looked.
 
 ```bash
