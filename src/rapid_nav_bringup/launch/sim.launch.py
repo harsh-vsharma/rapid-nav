@@ -90,6 +90,19 @@ def generate_launch_description():
                         "('false': the ablation without it).",
         ),
         DeclareLaunchArgument(
+            'hazard_horizon',
+            default_value='2.0',
+            description='Prediction horizon of both hazard layers in seconds (0: the current '
+                        'positions only; the horizon ablation).',
+        ),
+        DeclareLaunchArgument(
+            'sigma_mode',
+            default_value='reliability',
+            description="With hazards 'fused': the camera tracks' sigmas, 'reliability' (the "
+                        "cluster spread scaled by the frame reliability) or 'constant' (the same "
+                        'for every track; the ablation).',
+        ),
+        DeclareLaunchArgument(
             'perception',
             default_value='false',
             description='Start the optical flow node (rapid_nav_perception) on the camera.',
@@ -163,6 +176,11 @@ def launch_setup(context):
             "hazards must be 'off', 'oracle', 'oracle_static', 'flow', 'fused', 'lidar_kf' or "
             "'lidar_kf_gov', got '{}'".format(hazards)
         )
+    sigma_mode = LaunchConfiguration('sigma_mode').perform(context).strip().lower()
+    if sigma_mode not in ('reliability', 'constant'):
+        raise RuntimeError(
+            "sigma_mode must be 'reliability' or 'constant', got '{}'".format(sigma_mode))
+    hazard_horizon = LaunchConfiguration('hazard_horizon').perform(context).strip()
     governor = LaunchConfiguration('governor').perform(context).strip().lower()
     if governor not in ('true', 'false'):
         raise RuntimeError("governor must be 'true' or 'false', got '{}'".format(governor))
@@ -179,6 +197,7 @@ def launch_setup(context):
                 ('controller', controller),
                 ('hazards', hazards),
                 ('governor', governor),
+                ('hazard_horizon', hazard_horizon),
                 ('use_sim_time', 'true'),
                 ('x', x),
                 ('y', y),
@@ -243,7 +262,8 @@ def launch_setup(context):
         # With 'fused' the camera tracks carry their uncertainty and go to the fusion node.
         tracker_parameters = {'use_sim_time': True}
         if fused:
-            tracker_parameters.update({'topic': '/obstacles/flow', 'uncertainty': True})
+            tracker_parameters.update({'topic': '/obstacles/flow', 'uncertainty': True,
+                                       'sigma_mode': sigma_mode})
         nodes.append(Node(
             package='rapid_nav_perception',
             executable='flow_tracker',

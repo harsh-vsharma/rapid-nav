@@ -17,7 +17,7 @@ SIM_LAUNCH = os.path.join(PACKAGE, 'launch', 'sim.launch.py')
 EXPECTED_ARGUMENTS = {
     'world', 'headless', 'rviz', 'odom_tf', 'x', 'y', 'yaw', 'planning',
     'navigation', 'controller', 'scenario', 'rtf', 'hazards', 'perception', 'flow_backend',
-    'flow_device', 'governor',
+    'flow_device', 'governor', 'hazard_horizon', 'sigma_mode',
 }
 
 
@@ -113,10 +113,10 @@ def load_navigation_launch():
     return module, os.path.join(share, 'config', 'navigation.yaml')
 
 
-def written_config(hazards, controller='dwa'):
+def written_config(hazards, controller='dwa', horizon=None):
     """Return the YAML navigation_config writes for a hazards value."""
     module, config = load_navigation_launch()
-    path = module.navigation_config(config, controller, True, 'tree.xml', hazards)
+    path = module.navigation_config(config, controller, True, 'tree.xml', hazards, horizon)
     try:
         with open(path, encoding='utf-8') as handle:
             return yaml.safe_load(handle)
@@ -210,3 +210,30 @@ def test_mppi_is_the_follow_path_controller():
     dwb = written_config('off', 'dwb')['controller_server']['ros__parameters']['FollowPath']
     assert (follow['vx_max'], follow['wz_max']) == (dwb['max_vel_x'], dwb['max_vel_theta'])
     assert follow['vx_min'] == dwb['min_vel_x']
+
+
+def test_hazard_horizon_overrides_both_layers():
+    """The hazard_horizon argument sets horizon_s in both costmaps; without it 2.0 stays."""
+    for horizon in (0.0, 1.0):
+        data = written_config('oracle', horizon=horizon)
+        for costmap in ('global_costmap', 'local_costmap'):
+            block = data[costmap][costmap]['ros__parameters']['hazard_layer']
+            assert block['horizon_s'] == horizon
+    data = written_config('oracle')
+    assert data['local_costmap']['local_costmap']['ros__parameters'][
+        'hazard_layer']['horizon_s'] == 2.0
+
+
+def test_sigma_mode_reaches_the_flow_tracker_of_fused_only():
+    """The sigma_mode reaches flow_tracker with fused; flow keeps its parameters as before."""
+    module = load_sim_launch()
+    description = module.generate_launch_description()
+    for hazards, expected in (('fused', 'constant'), ('flow', None)):
+        entities = module.launch_setup(context_for(
+            description, hazards=hazards, sigma_mode='constant', headless='true'))
+        tracker = [e for e in entities
+                   if isinstance(e, Node) and e.node_executable == 'flow_tracker'][0]
+        text = repr(tracker._Node__parameters)
+        assert ('sigma_mode' in text) == (expected is not None)
+    with pytest.raises(RuntimeError):
+        module.launch_setup(context_for(description, sigma_mode='fixed'))
