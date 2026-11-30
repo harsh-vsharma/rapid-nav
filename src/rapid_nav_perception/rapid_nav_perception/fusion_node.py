@@ -1,7 +1,8 @@
 """
 Fused obstacle tracks: lidar clusters and camera tracks in one Kalman filter per obstacle.
 
-Subscribes to /scan (points moved to the map frame with TF at the scan stamp), to the static map
+Subscribes to /scan (points moved to the odom frame with TF at the scan stamp, then to the map
+frame with the latest map <- odom, which AMCL publishes late), to the static map
 (/map, transient local) and to the camera tracks (/obstacles/flow, from flow_tracker with
 uncertainty on). Each measurement updates the filter at its own stamp (fusion.py). The confirmed
 tracks are published at a fixed rate on /obstacles/tracked with the source given by the
@@ -46,11 +47,13 @@ class FusionNode(Node):
         for name, value in self.DEFAULTS.items():
             self.declare_parameter(name, value)
         self.declare_parameter('target_frame', 'map')
+        self.declare_parameter('odom_frame', 'odom')
         self.declare_parameter('topic', '/obstacles/tracked')
         self.declare_parameter('flow_topic', '/obstacles/flow')
         self.declare_parameter('source', 'fused')
         self.p = {name: self.get_parameter(name).value for name in self.DEFAULTS}
         self.target = self.get_parameter('target_frame').value
+        self.odom = self.get_parameter('odom_frame').value
         self.fusion = fusion.Fusion(self.p['q'], self.p['lidar_sigma'], self.p['gate'],
                                     int(self.p['confirm']), self.p['max_age'],
                                     self.p['init_velocity_sigma'])
@@ -66,8 +69,8 @@ class FusionNode(Node):
         self.create_subscription(TrackedObstacleArray, self.get_parameter('flow_topic').value,
                                  self.on_flow, 10)
         self.create_timer(1.0 / float(self.p['rate']), self.publish)
-        self.counts = {'scans': 0, 'no_map': 0, 'no_tf': 0, 'clusters': 0, 'flow': 0,
-                       'flow_tracks': 0}
+        self.counts = {'scans': 0, 'no_map': 0, 'no_tf': 0, 'tf_fallback': 0, 'clusters': 0,
+                       'flow': 0, 'flow_tracks': 0}
         self.last_report = time.monotonic()
 
     def on_map(self, msg):
@@ -80,14 +83,39 @@ class FusionNode(Node):
         self.get_logger().info('fusion_node: static map {} x {} at {} m'.format(
             info.width, info.height, info.resolution))
 
-    def scan_points(self, msg):
-        """Return the scan's valid points (N, 2) in the target frame, or None without TF."""
+    def lookup(self, target, source, stamp):
+        """Return the matrix target <- source at the stamp (Time() = latest), or None."""
         try:
             t = self.buffer.lookup_transform(
-                self.target, msg.header.frame_id,
-                Time.from_msg(msg.header.stamp, clock_type=self.get_clock().clock_type),
-                timeout=Duration(seconds=float(self.p['tf_timeout'])))
-        except TransformException:
+                target, source, stamp, timeout=Duration(seconds=float(self.p['tf_timeout'])))
+        except TransformException as e:
+            self.get_logger().warn('fusion_node: no TF {} <- {}: {}'.format(target, source, e),
+                                   throttle_duration_sec=10.0)
+            return None
+        return matrix_of(t.transform)
+
+    def scan_pose(self, msg):
+        """
+        Return the matrix target <- scan frame for the scan, or None without TF.
+
+        The scan goes to odom at its stamp (odom <- base is fresh, the lidar is static), then to
+        the target with the latest target <- odom: AMCL publishes map -> odom late, so the exact
+        stamp would often need extrapolation. When odom at the stamp fails too, the latest
+        target <- scan frame is used and counted as a fallback.
+        """
+        frame = msg.header.frame_id
+        odom_scan = self.lookup(self.odom, frame, Time.from_msg(
+            msg.header.stamp, clock_type=self.get_clock().clock_type))
+        if odom_scan is not None:
+            target_odom = self.lookup(self.target, self.odom, Time())
+            return None if target_odom is None else compose(target_odom, odom_scan)
+        self.counts['tf_fallback'] += 1
+        return self.lookup(self.target, frame, Time())
+
+    def scan_points(self, msg):
+        """Return the scan's valid points (N, 2) in the target frame, or None without TF."""
+        pose = self.scan_pose(msg)
+        if pose is None:
             return None
         ranges = np.asarray(msg.ranges, dtype=np.float64)
         angles = msg.angle_min + msg.angle_increment * np.arange(ranges.shape[0])
@@ -95,7 +123,7 @@ class FusionNode(Node):
         ok = np.isfinite(ranges) & (ranges > msg.range_min) & (ranges < top)
         r, a = ranges[ok], angles[ok]
         local = np.stack([r * np.cos(a), r * np.sin(a), np.zeros_like(r), np.ones_like(r)])
-        return (matrix_of(t.transform) @ local)[:2].T
+        return (pose @ local)[:2].T
 
     def on_scan(self, msg):
         """Cluster the scan points off the static map and update the filter."""
@@ -154,10 +182,16 @@ class FusionNode(Node):
         self.last_report = now
         c = self.counts
         self.get_logger().info(
-            'fusion_node: scans={} no_map={} no_tf={} lidar_clusters={} flow_msgs={} '
-            'flow_tracks={} tracks={} published={}'.format(
-                c['scans'], c['no_map'], c['no_tf'], c['clusters'], c['flow'], c['flow_tracks'],
+            'fusion_node: scans={} no_map={} no_tf={} tf_fallback={} lidar_clusters={} '
+            'flow_msgs={} flow_tracks={} tracks={} published={}'.format(
+                c['scans'], c['no_map'], c['no_tf'], c['tf_fallback'], c['clusters'], c['flow'],
+                c['flow_tracks'],
                 len(self.fusion.tracks), published))
+
+
+def compose(target_middle, middle_source):
+    """Return the 4 x 4 matrix target <- source from target <- middle and middle <- source."""
+    return np.asarray(target_middle) @ np.asarray(middle_source)
 
 
 def main(args=None):
