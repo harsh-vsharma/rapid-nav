@@ -19,7 +19,9 @@ same pair).
 Variant ids: V1 V2 V3 V4 V5 V6, V7k<k>, V8s<seed>, V9m (oracle at V6's share), V9u (oracle,
 unconstrained), V10d<disp>f<frac>, V11a (gate on the previous pair's flow, no recheck), V11b
 (gate on the current FlowNetS flow, cold SEA-RAFT, no stream), V11c (router, stream without
-warm start). Gate thresholds are given at 640x480 and scaled by the width (gate_scale).
+warm start), V12 (gyro gate: when the IMU predicts more than 10 px of rotational flow, the
+pair goes straight to the SEA-RAFT stream; otherwise the router decides; robot set only). Gate
+thresholds are given at 640x480 and scaled by the width (gate_scale).
 """
 
 import zlib
@@ -32,6 +34,7 @@ V7_KS = (2, 3, 4)
 V10_DISPS = (5.0, 7.5, 10.0, 15.0, 20.0)
 V10_FRACS = (0.1, 0.2, 0.3, 0.5)
 SEARAFT_TOKENS = ('S', 'C')
+V12_DISP = 10.0
 
 
 def uses_searaft(ran):
@@ -153,6 +156,48 @@ class Router:
         return flow, 'F+S' if self.router.rechecked else 'F'
 
 
+class GyroRouter(Router):
+    """
+    V12: the router, plus a gyro gate in front of it.
+
+    set_rates gives, per pair of the scene, the rotational flow the IMU predicts (f |w_z| dt,
+    in px). Above gyro_px the pair runs on the SEA-RAFT stream directly (no FlowNetS pass) and
+    the router's state follows that flow, exactly as after its own SEA-RAFT pass.
+    """
+
+    def __init__(self, nets, disp_px, frac, gyro_px):
+        """Keep the router settings and the gyro threshold."""
+        super().__init__(nets, disp_px, frac)
+        self.gyro_px = float(gyro_px)
+        self.rates = None
+        self.i = 0
+
+    def set_rates(self, rates):
+        """Set the scene's predicted rotational flow per pair (px)."""
+        self.rates = np.asarray(rates, float)
+
+    def reset(self):
+        """New router and stream; back to the scene's first pair."""
+        super().reset()
+        self.i = 0
+
+    def step(self, prev, curr):
+        """Return (flow, 'S' | 'F' | 'F+S')."""
+        rate = self.rates[self.i]
+        self.i += 1
+        if rate > self.gyro_px:
+            flow = self.stream.compute(prev, curr)
+            self.router.hard = fast_share(flow, self.disp_px, self.router.step) > self.frac
+            self.router.last_ran, self.router.rechecked = 'searaft', False
+            return flow, 'S'
+        return super().step(prev, curr)
+
+
+def gyro_rates(focal, gyro, dt):
+    """Return the predicted rotational flow f |w_z| dt per pair (px)."""
+    return float(focal) * np.abs(np.asarray(gyro, float)) * np.asarray(dt, float)
+
+
 class Schedule:
     """SEA-RAFT stream on the pairs of a mask, FlowNetS on the others (V7, V8, V9)."""
 
@@ -251,6 +296,8 @@ def build(variant, nets, gate_scale=1.0):
         return FlowNetSGate(nets, disp, frac)
     if variant == 'V11c':
         return Router(nets, disp, frac, warm=False)
+    if variant == 'V12':
+        return GyroRouter(nets, disp, frac, V12_DISP * gate_scale)
     raise ValueError('unknown variant {!r}'.format(variant))
 
 
