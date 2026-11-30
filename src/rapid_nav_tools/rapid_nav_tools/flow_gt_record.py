@@ -49,7 +49,7 @@ SEQUENCES = {
         'movers': [],
     },
     'arc': {
-        'start': (-3.0, -1.5, 0.0),
+        'start': (-3.0, 0.5, 0.0),  # clear of crate_2 (the first take drove into it)
         'robot': [(0.0, 0.0, 0.0), (1.0, 0.4, 0.4), (5.5, 0.0, 0.0), (6.5, 0.4, -0.4)],
         'movers': [],
     },
