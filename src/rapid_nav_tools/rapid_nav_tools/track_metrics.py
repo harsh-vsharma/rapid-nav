@@ -152,6 +152,39 @@ def score(messages, truth, robot, camera, duration_s):
 
 
 # ---------------------------------------------------------------------------------------------
+# Estimated tracks of a navigation run, as stored in results.json ('est_tracks')
+# ---------------------------------------------------------------------------------------------
+
+TRACK_LOG_PERIOD_S = 0.1
+TRACK_LOG_KEYS = ('id', 'x', 'y', 'vx', 'vy', 'r', 'conf', 'psig', 'vsig')
+
+
+def track_log(messages, period=TRACK_LOG_PERIOD_S, digits=3):
+    """
+    Return the estimated tracks of a run at most once per period of simulated time.
+
+    messages: (t, source, obstacles) in order of arrival, t the stamp in seconds and obstacles a
+    list of (id, x, y, vx, vy, r, conf, psig, vsig). Of the messages whose stamps fall in the
+    same period-long bin, the last one to arrive is kept. Returns a list of dicts
+    {t, source, obstacles: [{id, x, y, vx, vy, r, conf, psig, vsig}]}, sorted by t, with every
+    number rounded to the given digits.
+    """
+    kept = {}
+    for t, source, obstacles in messages:
+        kept[int(math.floor(t / period + 1e-9))] = (t, source, obstacles)
+    log = []
+    for _, (t, source, obstacles) in sorted(kept.items()):
+        rows = []
+        for values in obstacles:
+            row = {'id': str(values[0])}
+            for key, value in zip(TRACK_LOG_KEYS[1:], values[1:]):
+                row[key] = round(float(value), digits)
+            rows.append(row)
+        log.append({'t': round(float(t), digits), 'source': source, 'obstacles': rows})
+    return log
+
+
+# ---------------------------------------------------------------------------------------------
 # Social navigation metrics of a goal run (robot ground truth against the people's true tracks)
 # ---------------------------------------------------------------------------------------------
 
