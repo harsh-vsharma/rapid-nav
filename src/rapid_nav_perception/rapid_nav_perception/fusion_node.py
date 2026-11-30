@@ -2,7 +2,8 @@
 Fused obstacle tracks: lidar clusters and camera tracks in one Kalman filter per obstacle.
 
 Subscribes to /scan (points moved to the odom frame with TF at the scan stamp, then to the map
-frame with the latest map <- odom, which AMCL publishes late), to the static map
+frame with the latest map <- odom, which AMCL publishes late; a scan waits in a queue until
+odom is known at its stamp and is dropped after scan_max_wait), to the static map
 (/map, transient local) and to the camera tracks (/obstacles/flow, from flow_tracker with
 uncertainty on). Each measurement updates the filter at its own stamp (fusion.py). The confirmed
 tracks are published at a fixed rate on /obstacles/tracked with the source given by the
@@ -10,6 +11,7 @@ parameter `source` ('fused' by default; 'lidar_kf' when the node runs without ca
 predicted to the time of the message, with their position and velocity sigmas.
 """
 
+import collections
 import sys
 import time
 
@@ -38,7 +40,7 @@ class FusionNode(Node):
         'static_clearance': fusion.STATIC_CLEARANCE, 'q': fusion.Q_ACCEL,
         'lidar_sigma': fusion.LIDAR_SIGMA, 'gate': fusion.GATE, 'confirm': fusion.CONFIRM,
         'max_age': fusion.MAX_AGE, 'init_velocity_sigma': fusion.INIT_VELOCITY_SIGMA,
-        'max_range': 8.0, 'tf_timeout': 0.1,
+        'max_range': 8.0, 'tf_timeout': 0.1, 'scan_max_wait': 0.3,
     }
 
     def __init__(self):
@@ -69,8 +71,9 @@ class FusionNode(Node):
         self.create_subscription(TrackedObstacleArray, self.get_parameter('flow_topic').value,
                                  self.on_flow, 10)
         self.create_timer(1.0 / float(self.p['rate']), self.publish)
-        self.counts = {'scans': 0, 'no_map': 0, 'no_tf': 0, 'tf_fallback': 0, 'clusters': 0,
-                       'flow': 0, 'flow_tracks': 0}
+        self.counts = {'scans': 0, 'no_map': 0, 'ok': 0, 'tf_wait': 0, 'tf_stale': 0,
+                       'no_tf': 0, 'clusters': 0, 'flow': 0, 'flow_tracks': 0}
+        self.pending = collections.deque()
         self.last_report = time.monotonic()
 
     def on_map(self, msg):
@@ -96,21 +99,21 @@ class FusionNode(Node):
 
     def scan_pose(self, msg):
         """
-        Return the matrix target <- scan frame for the scan, or None without TF.
+        Return the matrix target <- scan frame for a scan whose odom pose is known, or None.
 
         The scan goes to odom at its stamp (odom <- base is fresh, the lidar is static), then to
         the target with the latest target <- odom: AMCL publishes map -> odom late, so the exact
-        stamp would often need extrapolation. When odom at the stamp fails too, the latest
-        target <- scan frame is used and counted as a fallback.
+        stamp would often need extrapolation.
         """
-        frame = msg.header.frame_id
-        odom_scan = self.lookup(self.odom, frame, Time.from_msg(
-            msg.header.stamp, clock_type=self.get_clock().clock_type))
-        if odom_scan is not None:
-            target_odom = self.lookup(self.target, self.odom, Time())
-            return None if target_odom is None else compose(target_odom, odom_scan)
-        self.counts['tf_fallback'] += 1
-        return self.lookup(self.target, frame, Time())
+        odom_scan = self.lookup(self.odom, msg.header.frame_id, self.stamp_of(msg))
+        if odom_scan is None:
+            return None
+        target_odom = self.lookup(self.target, self.odom, Time())
+        return None if target_odom is None else compose(target_odom, odom_scan)
+
+    def stamp_of(self, msg):
+        """Return the message stamp as a Time on the node's clock."""
+        return Time.from_msg(msg.header.stamp, clock_type=self.get_clock().clock_type)
 
     def scan_points(self, msg):
         """Return the scan's valid points (N, 2) in the target frame, or None without TF."""
@@ -126,15 +129,41 @@ class FusionNode(Node):
         return (pose @ local)[:2].T
 
     def on_scan(self, msg):
-        """Cluster the scan points off the static map and update the filter."""
+        """Queue the scan until odom <- scan frame is known at its stamp, then process it."""
         self.counts['scans'] += 1
         if self.grid is None:
             self.counts['no_map'] += 1
             return
+        self.pending.append([msg, False])
+        self.drain()
+
+    def drain(self):
+        """Process the queued scans whose odom pose is known; drop the stale ones (no waiting)."""
+        now = self.get_clock().now()
+        while self.pending:
+            entry = self.pending[0]
+            msg = entry[0]
+            ready = self.buffer.can_transform(self.odom, msg.header.frame_id, self.stamp_of(msg))
+            age = (now - self.stamp_of(msg)).nanoseconds * 1e-9
+            action = queue_action(ready, age, float(self.p['scan_max_wait']))
+            if action == 'wait':
+                if not entry[1]:
+                    entry[1] = True
+                    self.counts['tf_wait'] += 1
+                return
+            self.pending.popleft()
+            if action == 'stale':
+                self.counts['tf_stale'] += 1
+                continue
+            self.process_scan(msg)
+
+    def process_scan(self, msg):
+        """Cluster the scan points off the static map and update the filter."""
         points = self.scan_points(msg)
         if points is None:
             self.counts['no_tf'] += 1
             return
+        self.counts['ok'] += 1
         clusters = fusion.lidar_clusters(points, self.grid, float(self.p['link']),
                                          int(self.p['min_points']))
         self.counts['clusters'] += len(clusters)
@@ -156,6 +185,7 @@ class FusionNode(Node):
 
     def publish(self):
         """Publish the confirmed tracks predicted to now (an empty array when there are none)."""
+        self.drain()
         now = self.get_clock().now()
         out = TrackedObstacleArray()
         out.header.stamp = now.to_msg()
@@ -182,11 +212,18 @@ class FusionNode(Node):
         self.last_report = now
         c = self.counts
         self.get_logger().info(
-            'fusion_node: scans={} no_map={} no_tf={} tf_fallback={} lidar_clusters={} '
-            'flow_msgs={} flow_tracks={} tracks={} published={}'.format(
-                c['scans'], c['no_map'], c['no_tf'], c['tf_fallback'], c['clusters'], c['flow'],
-                c['flow_tracks'],
+            'fusion_node: scans={} no_map={} ok={} tf_wait={} tf_stale={} no_tf={} '
+            'lidar_clusters={} flow_msgs={} flow_tracks={} tracks={} published={}'.format(
+                c['scans'], c['no_map'], c['ok'], c['tf_wait'], c['tf_stale'], c['no_tf'],
+                c['clusters'], c['flow'], c['flow_tracks'],
                 len(self.fusion.tracks), published))
+
+
+def queue_action(ready, age, max_wait):
+    """Return what to do with the oldest queued scan: 'process', 'stale' or 'wait'."""
+    if ready:
+        return 'process'
+    return 'stale' if age > max_wait else 'wait'
 
 
 def compose(target_middle, middle_source):
