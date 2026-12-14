@@ -151,7 +151,7 @@ The robot is described in [docs/robot.md](docs/robot.md). The step-by-step check
 
 ## Team
 
-Rishi Atreya, Kamalesh Kumar B, Jaspinder Kaur, Harsh Vardhan (CAIR, IIT Mandi).
+Harsh Vardhan, Rishi Atreya, Kamalesh Kumar B, Jaspinder Kaur (CAIR, IIT Mandi).
 
 ## Licence
 

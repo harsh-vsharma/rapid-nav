@@ -7,10 +7,10 @@
   <maintainer email="harsh.v.sharma@outlook.com">Harsh Vardhan</maintainer>
   <license>MIT</license>
 
+  <author>Harsh Vardhan</author>
   <author>Rishi Atreya</author>
   <author>Kamalesh Kumar B</author>
   <author>Jaspinder Kaur</author>
-  <author>Harsh Vardhan</author>
 
   <exec_depend>rclpy</exec_depend>
   <exec_depend>nav_msgs</exec_depend>
