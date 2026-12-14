@@ -19,7 +19,7 @@
 fusion and the time-to-collision speed limit (0.34 m clear).*
 
 **[▶ Watch the 2-minute demo reel](docs/media/rapid-nav-reel.mp4)** ·
-[full-resolution reel and the 6-minute film](https://github.com/harsh-vsharma/rapid-nav/releases/tag/v1.0)
+[full-resolution version](https://github.com/harsh-vsharma/rapid-nav/releases/tag/v1.0)
 
 </div>
 
