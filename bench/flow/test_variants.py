@@ -169,3 +169,37 @@ def test_gate_scale_and_v10_parsing():
     assert policy.disp_px == pytest.approx(8.0) and policy.frac == pytest.approx(0.2)
     with pytest.raises(ValueError):
         V.build('V5', StubNets(FN, SR))
+
+
+def test_gyro_gate_bypasses_flownets_on_fast_rotation():
+    """V12: a predicted rotation above the gate goes straight to SEA-RAFT; else the router."""
+    nets = StubNets(fn_speeds=[0.0] * 6, sr_speeds=[0.0, 0.0, 20.0, 0.0, 0.0, 0.0])
+    policy = V.build('V12', nets)
+    rates = V.gyro_rates(462.0, [0.0, 0.0, 1.0, 0.0, 0.0], [1 / 30.0] * 5)
+    assert np.allclose(rates[2], 15.4)
+    policy.set_rates(rates)
+    frames = [frame(i) for i in range(6)]
+    rows = V.run_scene(policy, frames, [uniform(0.0)] * 5, lambda: 0.0, pair_metrics)
+    ran = [r['ran'] for r in rows]
+    # pair 0: router's first pair (S); 1: calm (F); 2: gyro -> S without F; 3: router hard
+    # after the fast SEA-RAFT flow -> S; 4: calm again -> F
+    assert ran == ['S', 'F', 'S', 'S', 'F']
+    assert nets.calls['F'] == 2
+
+
+def test_valid_mask_in_pair_metrics():
+    """Only valid pixels count; mover and static sums split them."""
+    import robot
+    gt = uniform(0.0)
+    pred = uniform(0.0)
+    pred[0, 0, 0] = 100.0
+    valid = np.ones((H, W), bool)
+    mover = np.zeros((H, W), bool)
+    mover[1, 1] = True
+    pred[1, 1, 0] = 2.0
+    out = robot.pair_metrics(pred, robot.RobotGT(gt, valid, mover))
+    assert np.isclose(out['epe'], 102.0 / (H * W))
+    assert out['mover_n'] == 1 and np.isclose(out['mover_sum'], 2.0)
+    valid[0, 0] = False
+    out = robot.pair_metrics(pred, robot.RobotGT(gt, valid, mover))
+    assert np.isclose(out['epe'], 2.0 / (H * W - 1)) and out['n_px'] == H * W - 1

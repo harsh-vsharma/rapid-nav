@@ -18,9 +18,11 @@ def epe_map(pred, gt):
     return np.hypot(diff[..., 0], diff[..., 1])
 
 
-def pair_metrics(pred, gt):
+def pair_metrics(pred, gt, valid=None):
     """
     Return the metrics of one pair as a flat dict.
+
+    valid: optional (H, W) bool mask; only those pixels count (the robot set). None: all pixels.
 
     epe (mean over pixels), fl (share), n_px, and per bin <name>_sum (EPE sum) and <name>_n
     (pixel count), so that pixel-weighted aggregates are exact.
@@ -29,6 +31,10 @@ def pair_metrics(pred, gt):
         raise ValueError('flow shapes differ: {} vs {}'.format(pred.shape, gt.shape))
     err = epe_map(pred, gt)
     mag = np.hypot(gt[..., 0].astype(np.float64), gt[..., 1].astype(np.float64))
+    if valid is not None:
+        err, mag = err[valid], mag[valid]
+        if not err.size:
+            raise ValueError('no valid pixel in the pair')
     out = {
         'epe': float(err.mean()),
         'fl': float(((err > 3.0) & (err > 0.05 * mag)).mean()),
@@ -65,6 +71,11 @@ def aggregate(rows):
         total = sum(float(r[name + '_sum']) for r in rows)
         count = sum(float(r[name + '_n']) for r in rows)
         out['epe_' + name] = total / count if count else float('nan')
+    for name in ('mover', 'static'):
+        if name + '_n' in rows[0]:
+            total = sum(float(r[name + '_sum']) for r in rows)
+            count = sum(float(r[name + '_n']) for r in rows)
+            out['epe_' + name] = total / count if count else float('nan')
     if 'searaft' in rows[0]:
         out['searaft_share'] = float(np.mean([float(r['searaft']) for r in rows]))
     if 'flownets' in rows[0]:
