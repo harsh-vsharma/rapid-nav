@@ -10,6 +10,7 @@ from rapid_nav_tools.track_metrics import (
     interpolate_xy,
     nearest_within,
     score,
+    track_log,
     velocity_xy,
     yaw_rate,
 )
@@ -107,3 +108,26 @@ def test_yaw_rate_and_the_share_of_false_tracks_while_turning():
     r = score(messages_for(false_track=True), truth, robot, CAMERA, 4.0)
     assert r['false_per_message_mean'] == pytest.approx(1.0)
     assert 0.4 < r['false_turning_fraction'] < 0.7
+
+
+def test_track_log_keeps_the_last_message_per_period_and_rounds():
+    one = ('a', 1.23456, -2.0, 0.5, 0.0, 0.3, 0.9, 0.1, 0.2)
+    two = ('a', 1.3, -2.0, 0.5, 0.0, 0.3, 0.9, 0.1, 0.2)
+    messages = [
+        (10.01, 'fused', [one]),
+        (10.05, 'fused', [two]),              # same 0.1 s bin as 10.01: replaces it
+        (10.12, 'fused', []),                 # next bin, empty
+        (9.95, 'fused', [one, two]),          # arrives late, earlier bin
+    ]
+    log = track_log(messages)
+    assert [entry['t'] for entry in log] == [9.95, 10.05, 10.12]
+    assert log[1]['source'] == 'fused'
+    assert log[1]['obstacles'] == [{'id': 'a', 'x': 1.3, 'y': -2.0, 'vx': 0.5, 'vy': 0.0,
+                                    'r': 0.3, 'conf': 0.9, 'psig': 0.1, 'vsig': 0.2}]
+    assert log[2]['obstacles'] == []
+    assert log[0]['obstacles'][0]['x'] == 1.235
+    assert len(log[0]['obstacles']) == 2
+
+
+def test_track_log_empty():
+    assert track_log([]) == []

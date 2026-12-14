@@ -43,6 +43,7 @@ from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import Odometry, Path
 import numpy as np
 from PIL import Image, ImageDraw
+from rapid_nav_msgs.msg import TrackedObstacleArray
 from rapid_nav_tools.checks import (
     angle_diff,
     body_clearance,
@@ -64,7 +65,7 @@ from rapid_nav_tools.scenarios import (
     validity_rows,
 )
 from rapid_nav_tools.sim_check import environment_lines
-from rapid_nav_tools.track_metrics import social_metrics
+from rapid_nav_tools.track_metrics import social_metrics, track_log
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
@@ -341,6 +342,7 @@ class NavRun(Node):
         self.ready = False
         self.create_subscription(Bool, '/scenario/ready', self._on_ready, LATCHED)
         self.obstacle_samples = {}
+        self.estimates = []
 
     def _on_ready(self, message):
         """Note that the obstacle driver has spawned every obstacle."""
@@ -355,6 +357,15 @@ class NavRun(Node):
                 lambda message, key=name: self.obstacle_samples[key].append((
                     message.header.stamp.sec + message.header.stamp.nanosec * 1e-9,
                     message.pose.pose.position.x, message.pose.pose.position.y)), 50)
+
+    def record_estimates(self):
+        """Record every message on /obstacles/tracked as (stamp, source, obstacles)."""
+        def keep(message):
+            stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
+            self.estimates.append((stamp, message.source, [
+                (o.id, o.position.x, o.position.y, o.velocity.x, o.velocity.y, o.radius,
+                 o.confidence, o.position_sigma, o.velocity_sigma) for o in message.obstacles]))
+        self.create_subscription(TrackedObstacleArray, '/obstacles/tracked', keep, 20)
 
     def announce_goal(self, number):
         """Tell the obstacle driver which goal (1-based) is about to be sent."""
@@ -775,6 +786,8 @@ def main(argv=None):
     boxes = []
     rclpy.init()
     node = NavRun()
+    if args.hazards != 'off':
+        node.record_estimates()
     try:
         if not node.wait_until(lambda: node.clock_seen, CLOCK_WAIT_S):
             raise RuntimeError('no /clock within {} s'.format(CLOCK_WAIT_S))
@@ -814,6 +827,7 @@ def main(argv=None):
                 flush=True)
     finally:
         node_samples = {name: list(rows) for name, rows in node.obstacle_samples.items()}
+        estimates = list(node.estimates)
         node.destroy_node()
         rclpy.shutdown()
 
@@ -854,6 +868,8 @@ def main(argv=None):
         'goals': goals,
         'samples': samples_per_goal,
     }
+    if args.hazards != 'off':
+        results['est_tracks'] = track_log(estimates)
     with open(os.path.join(out_dir, 'results.json'), 'w', encoding='utf-8') as handle:
         json.dump(results, handle, indent=1)
     summary = summary_text(args.scenario, args.controller, checks, goals, validity, args.hazards,
